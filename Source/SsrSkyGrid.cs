@@ -1,3 +1,11 @@
+// ReflectSix - screen-space reflections for Single Player Tarkov
+// Copyright (C) 2026 matsix
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License version 3 as published by the Free Software Foundation. It is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE.txt for the full license, or <https://www.gnu.org/licenses/>.
+
 using EFT.EnvironmentEffect;
 using System.Collections.Generic;
 using UnityEngine;
@@ -24,18 +32,17 @@ namespace ReflectSix.Source
     // The shader clamps a lookup to the grid's edge, so through a scope - everything in view 100 m and more
     // away - the player's own grid answered with one edge cell for the whole picture: aiming out of a
     // doorway at a puddle took the roof over the player, aiming into a far shed took the sky over him.
+    // The scope reads both: a point inside the player's grid is answered there, else by the aim point's,
+    // a point in neither by the one whose edge is nearer (ApplyNear).
     internal sealed class SsrSkyGrid
     {
         private const int N = 8;            // N x N cells (must match SSR_SKYGRID_N in the shader)
         private const float CELL = 8f;      // metres per cell -> 64x64m coverage
         private const float RAY_LEN = 80f;
 
-        public static readonly SsrSkyGrid Main = new SsrSkyGrid(8);
-        // A scope sweeps its grid across the map as it is aimed: more cells looked at per frame, so a fresh
-        // grid is answered in four frames and not eight.
-        public static readonly SsrSkyGrid Scope = new SsrSkyGrid(16);
+        public static readonly SsrSkyGrid Main = new SsrSkyGrid();
+        public static readonly SsrSkyGrid Scope = new SsrSkyGrid();
 
-        private readonly int _raysPerFrame;
         private readonly float[] _open = new float[N * N];   // what the shader gets: 1 = sky above, 0 = roofed
         private readonly bool[] _roofed = new bool[N * N];   // the ray up from the cell's centre hit something
         private readonly bool[] _inside = new bool[N * N];   // the centre is inside a shelter volume
@@ -49,8 +56,6 @@ namespace ReflectSix.Source
         // Static scene objects; read again after every scene load (a raid's scenes arrive one by one).
         private static readonly List<Matrix4x4> _shelters = new List<Matrix4x4>();
         private static bool _sheltersRead;
-
-        private SsrSkyGrid(int raysPerFrame) { _raysPerFrame = raysPerFrame; }
 
         public static void ClearAll()
         {
@@ -99,8 +104,7 @@ namespace ReflectSix.Source
             float oz = (Mathf.Floor(at.z / CELL) - N / 2) * CELL;
             if (!_originValid || ox != _originX || oz != _originZ)
             {
-                // Shift: carry over the overlapping cells, mark newcomers unknown (they answer "open" until
-                // their turn comes - a few frames at most).
+                // Shift: carry over the overlapping cells; the newcomers are looked at below.
                 int dx = _originValid ? Mathf.RoundToInt((ox - _originX) / CELL) : N;
                 int dz = _originValid ? Mathf.RoundToInt((oz - _originZ) / CELL) : N;
                 var roofed = new bool[N * N];
@@ -120,31 +124,54 @@ namespace ReflectSix.Source
                 _originX = ox; _originZ = oz; _originValid = true;
             }
 
-            // Round-robin refresh: unknown cells first, then steady re-verification.
-            int fired = 0;
-            for (int scanned = 0; scanned < N * N && fired < _raysPerFrame; scanned++)
-            {
-                int i = _cursor;
-                _cursor = (_cursor + 1) % (N * N);
-                if (_known[i] && fired > 0) continue;   // spend spare budget on re-checks, priority to unknowns
-                int cx = i % N, cz = i / N;
-                Vector3 p = new Vector3(_originX + (cx + 0.5f) * CELL, at.y + 1f,
-                                        _originZ + (cz + 0.5f) * CELL);
-                _roofed[i] = Physics.Raycast(p, Vector3.up, RAY_LEN,
-                    Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
-                // At the reference height itself: a shelter box is the height of its rooms.
-                _inside[i] = Sheltered(new Vector3(p.x, at.y, p.z));
-                _known[i] = true;
-                fired++;
-            }
+            // Every cell not looked at yet is looked at now: Apply gives an unknown cell open sky, and the scope's
+            // grid shifts with every move of its aim point.
+            for (int i = 0; i < N * N; i++)
+                if (!_known[i]) Probe(i, at.y);
+
+            // One cell a frame looked at again (colliders that arrive with a scene's later parts).
+            Probe(_cursor, at.y);
+            _cursor = (_cursor + 1) % (N * N);
+        }
+
+        // y = the height the cells are judged at.
+        private void Probe(int i, float y)
+        {
+            int cx = i % N, cz = i / N;
+            Vector3 p = new Vector3(_originX + (cx + 0.5f) * CELL, y + 1f, _originZ + (cz + 0.5f) * CELL);
+            _roofed[i] = Physics.Raycast(p, Vector3.up, RAY_LEN, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore);
+            // At the reference height itself: a shelter box is the height of its rooms.
+            _inside[i] = Sheltered(new Vector3(p.x, y, p.z));
+            _known[i] = true;
         }
 
         public void Apply(Material mat)
         {
-            for (int i = 0; i < N * N; i++) _open[i] = (_roofed[i] || _inside[i]) ? 0f : 1f;
+            FillOpen(_open);
             mat.SetFloatArray("_SsrSkyGrid", _open);
             mat.SetFloat("_SsrSkyTopOn", 0f);   // the shader's column-height rule (a first try at this) stays off
             mat.SetVector("_SsrSkyGridParams", new Vector4(_originX, _originZ, 1f / CELL, N));
+        }
+
+        private void FillOpen(float[] open)
+        {
+            for (int i = 0; i < N * N; i++) open[i] = (_roofed[i] || _inside[i]) ? 0f : 1f;
+        }
+
+        private static readonly float[] _nearOpen = new float[N * N];
+
+        // A scope's picture also reads the player's own grid: its grid sits round the aim point, so aimed out of a
+        // garage the garage round you lay past its edge and took the outdoor edge cells. near = null: none (main view).
+        public static void ApplyNear(Material mat, SsrSkyGrid near)
+        {
+            if (near == null || !near._originValid)
+            {
+                mat.SetVector("_SsrSkyGridNearParams", Vector4.zero);
+                return;
+            }
+            near.FillOpen(_nearOpen);
+            mat.SetFloatArray("_SsrSkyGridNear", _nearOpen);
+            mat.SetVector("_SsrSkyGridNearParams", new Vector4(near._originX, near._originZ, 1f / CELL, N));
         }
 
         // Debug Log: the grid as it stands. One row per z, cells 8 m apart, its centre in the middle.

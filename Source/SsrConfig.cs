@@ -1,3 +1,11 @@
+// ReflectSix - screen-space reflections for Single Player Tarkov
+// Copyright (C) 2026 matsix
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License version 3 as published by the Free Software Foundation. It is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE.txt for the full license, or <https://www.gnu.org/licenses/>.
+
 using BepInEx;
 using BepInEx.Configuration;
 
@@ -155,7 +163,7 @@ namespace ReflectSix.Source
                 new ConfigDescription("Strength of the reflections. 1 = physically-motivated (fresnel-weighted); " +
                     "lower if surfaces look like chrome mirrors, raise for a stylized wet look.",
                     new AcceptableValueRange<float>(0f, 2f)));
-            SmoothnessCutoff = config.Bind("Look", "Smoothness Cutoff", 0f,
+            SmoothnessCutoff = config.Bind("Look", "Smoothness Cutoff", 0.7f,
                 new ConfigDescription("Only surfaces at least this smooth (G-buffer smoothness) get reflections. " +
                     "0 = every surface with any gloss, as the game's own SSR does (with Game Gloss Curve on, rough ones " +
                     "reflect only faintly); surfaces with no gloss at all never trace. Raise for glossy-only and a " +
@@ -302,14 +310,14 @@ namespace ReflectSix.Source
                 "Half-Resolution Trace. It may only differ from the frame's own reflection by about that grain and " +
                 "follows the reflection's motion as the history does, so real changes still show at once. Off = each " +
                 "frame's denoised reflection as it is. Needs the rebuilt 'ssr' bundle.");
-            HalfDenoise = config.Bind("Performance", "Half-Resolution Denoising", ESsrHalfDenoise.Off,
+            HalfDenoise = config.Bind("Performance", "Half-Resolution Denoising", ESsrHalfDenoise.Everything,
                 Adv("Runs parts of the rough-reflection denoiser at half resolution (needs Rough Reflection " +
                     "Denoising). BlursOnly: the blur before the accumulation, for wide (rough) lobes only - " +
                     "narrow ones keep the full-resolution blur; a small saving, no change to sharp reflections. " +
                     "Everything: the resolve, both blurs and the accumulation with its history, upsampled once " +
                     "by depth and normal - the larger saving, and sharp mirror-like reflections become half " +
                     "resolution too (the full-resolution history is what rebuilt their detail from the " +
-                    "half-resolution trace). Off = all at full resolution. Needs the rebuilt 'ssr' bundle."));
+                    "half-resolution trace). Off = all at full resolution."));
             TemporalSmoothing = config.Bind("Performance", "Temporal Smoothing", 0.8f,
                 new ConfigDescription("How much history the denoiser may accumulate. New Denoiser: 0.8 = up " +
                     "to 32 frames on the roughest surfaces and 4 on mirror-like ones; lower = less " +

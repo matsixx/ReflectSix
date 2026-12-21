@@ -40,7 +40,7 @@ These are the main ones. The Advanced view has many more.
 | Enabled | On | Turns ReflectSix's reflections on or off. |
 | Disable Tarkov SSR Render | On | Stops the game's own SSR from drawing, so the two never stack. |
 | Intensity | 1 | Reflection strength. 1 is physically based. |
-| Smoothness Cutoff | 0 | Only surfaces at least this smooth reflect. 0 lets every surface with any gloss reflect, as the game's own SSR does; raise it for glossy-only and a little more performance. |
+| Smoothness Cutoff | 0.7 | Only surfaces at least this smooth reflect. Lower it for reflections on duller surfaces too; 0 lets every surface with any gloss reflect, as the game's own SSR does. |
 | Reflection Softness | 0 | Extra blur on every reflection. 0 is razor sharp. |
 | Rain Streaks On Walls | 0.4 | Strength of the rain running down walls. |
 | Game Gloss Curve | Strength | The game SSR's strength curve: half-glossy surfaces (leaves, wet grass, painted metal) reflect far less, mirror-like ones stay the same. StrengthAndBlur softens those reflections too; Off is the old curve. |
@@ -59,6 +59,7 @@ If you need frames back:
 - Keep **Half-Resolution Trace** on (Advanced view, on by default). It's the biggest win for a small quality cost.
 - Lower **Ray Steps**. This also tends to make reflections steadier.
 - Raise **Smoothness Cutoff** so fewer surfaces are traced.
+- Keep **Half-Resolution Denoising** at **Everything** (Advanced view, the default). **Off** gives sharper mirror-like reflections and costs more.
 
 ## Compatibility
 
@@ -92,3 +93,16 @@ repository.
 - Tomasz Stachowiak, "Stochastic Screen-Space Reflections" (Frostbite, SIGGRAPH 2015).
 - Morgan McGuire and Michael Mara, "Efficient GPU Screen-Space Ray Tracing" (2014).
 - AMD FidelityFX SSSR.
+
+## License
+
+Copyright (C) 2026 matsix
+
+The code in this repository is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License version 3 as published by the Free Software Foundation.
+
+It is distributed in the hope that it will be useful, but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with it in `LICENSE.txt`. If not, see
+<https://www.gnu.org/licenses/>.

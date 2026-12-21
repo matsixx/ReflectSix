@@ -1,3 +1,11 @@
+// ReflectSix - screen-space reflections for Single Player Tarkov
+// Copyright (C) 2026 matsix
+//
+// This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public
+// License version 3 as published by the Free Software Foundation. It is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+// See LICENSE.txt for the full license, or <https://www.gnu.org/licenses/>.
+
 using System.Collections.Generic;
 using System.IO;
 using UnityEngine;
@@ -688,6 +696,9 @@ namespace ReflectSix.Source
             _mat.SetFloat("_SsrGpuiOn", SsrGameAmbient.GpuiDepthValid ? 1f : 0f);
             _mat.SetFloat("_SsrOccRefl", SsrConfig.OcclusionDims.Value ? 1f : 0f);
             _mat.SetFloat("_SsrSelfZ", SsrConfig.SelfExclusion.Value);
+            // VR: the headset's lens mask is drawn into depth just past the near plane (measured 1.01 cm at near 1 cm)
+            bool vrEye = cam.stereoEnabled || eye != Camera.MonoOrStereoscopicEye.Mono;
+            _mat.SetFloat("_SsrMaskDepth", vrEye ? cam.nearClipPlane * 2f : 0f);
             _mat.SetFloat("_SsrSkimMin", SsrConfig.SkimRejection.Value);
             _mat.SetFloat("_SsrSpecAA", SsrConfig.SpecularAA.Value);
             _mat.SetFloat("_SsrStochastic", SsrConfig.Stochastic.Value && !SsrBench.Mirror ? 1f : 0f);
@@ -795,6 +806,7 @@ namespace ReflectSix.Source
                 Vector3 camPos = toWorld.MultiplyPoint3x4(Vector3.zero);
                 grid.Update(scope ? AimPoint(camPos, toWorld.MultiplyVector(Vector3.back).normalized) : camPos);
                 grid.Apply(_mat);
+                SsrSkyGrid.ApplyNear(_mat, scope ? SsrSkyGrid.Main : null);
             }
 
             // Reflected-path fog (FogSix bridge): only when FogSix published its froxel volume within
