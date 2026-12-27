@@ -34,7 +34,7 @@ namespace ReflectSix.Source
     // doorway at a puddle took the roof over the player, aiming into a far shed took the sky over him.
     // The scope reads both: a point inside the player's grid is answered there, else by the aim point's,
     // a point in neither by the one whose edge is nearer (ApplyNear).
-    internal sealed class SsrSkyGrid
+    internal sealed partial class SsrSkyGrid
     {
         private const int N = 8;            // N x N cells (must match SSR_SKYGRID_N in the shader)
         private const float CELL = 8f;      // metres per cell -> 64x64m coverage
@@ -43,7 +43,7 @@ namespace ReflectSix.Source
         public static readonly SsrSkyGrid Main = new SsrSkyGrid();
         public static readonly SsrSkyGrid Scope = new SsrSkyGrid();
 
-        private readonly float[] _open = new float[N * N];   // what the shader gets: 1 = sky above, 0 = roofed
+        private readonly FloatArray _open = new float[N * N];   // what the shader gets: 1 = sky above, 0 = roofed
         private readonly bool[] _roofed = new bool[N * N];   // the ray up from the cell's centre hit something
         private readonly bool[] _inside = new bool[N * N];   // the centre is inside a shelter volume
         private readonly bool[] _known = new bool[N * N];
@@ -76,20 +76,10 @@ namespace ReflectSix.Source
         {
             _sheltersRead = true;
             _shelters.Clear();
-            foreach (IndoorTrigger t in Object.FindObjectsOfType<IndoorTrigger>())
+            foreach (IndoorTrigger t in EngineCalls.FindInScene<IndoorTrigger>())
                 if (t != null) _shelters.Add(t.transform.worldToLocalMatrix);
             // every cell is looked at again
             for (int i = 0; i < N * N; i++) Main._known[i] = Scope._known[i] = false;
-        }
-
-        private static bool Sheltered(Vector3 p)
-        {
-            for (int k = 0; k < _shelters.Count; k++)
-            {
-                Vector3 q = _shelters[k].MultiplyPoint3x4(p);
-                if (Mathf.Abs(q.x) < 0.5f && Mathf.Abs(q.y) < 0.5f && Mathf.Abs(q.z) < 0.5f) return true;
-            }
-            return false;
         }
 
         // at = the place the grid is centred on, and the height its cells are judged at: the camera for the
@@ -145,7 +135,7 @@ namespace ReflectSix.Source
             _known[i] = true;
         }
 
-        public void Apply(Material mat)
+        public void Apply(PassMaterial mat)
         {
             FillOpen(_open);
             mat.SetFloatArray("_SsrSkyGrid", _open);
@@ -153,16 +143,16 @@ namespace ReflectSix.Source
             mat.SetVector("_SsrSkyGridParams", new Vector4(_originX, _originZ, 1f / CELL, N));
         }
 
-        private void FillOpen(float[] open)
+        private void FillOpen(FloatArray open)
         {
             for (int i = 0; i < N * N; i++) open[i] = (_roofed[i] || _inside[i]) ? 0f : 1f;
         }
 
-        private static readonly float[] _nearOpen = new float[N * N];
+        private static readonly FloatArray _nearOpen = new float[N * N];
 
         // A scope's picture also reads the player's own grid: its grid sits round the aim point, so aimed out of a
         // garage the garage round you lay past its edge and took the outdoor edge cells. near = null: none (main view).
-        public static void ApplyNear(Material mat, SsrSkyGrid near)
+        public static void ApplyNear(PassMaterial mat, SsrSkyGrid near)
         {
             if (near == null || !near._originValid)
             {

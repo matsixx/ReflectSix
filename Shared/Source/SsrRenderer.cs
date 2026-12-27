@@ -13,19 +13,19 @@ using UnityEngine.Rendering;
 
 namespace ReflectSix.Source
 {
-    // Renders the screen-space reflections: loads the shader bundle, builds the per-eye matrices, and
-    // composites the traced reflections back INTO the source image (in place) at opaque time, so the fog /
-    // vanilla scattering that runs after us sees a scene that already reflects. Handles BOTH flatscreen
-    // (mono) and VR (per-eye) — the hook fires once per eye in multipass and Camera.current tells us which.
+    // Renders the screen-space reflections: traces them and composites them back INTO the picture (in place) once the opaque
+    // scene and the sky are drawn, so the fog that runs after them sees a scene that already reflects. Flatscreen (mono) and
+    // VR (per eye).
     //
-    // v1.2.0: the tracer is VIEW-SPACE (see the shader header — the 22-round lesson). The trace consumes
-    // only the projection pair and the view rotation. One lean temporal resolve remains (SSSR's denoiser
-    // core — a raw single-frame trace always carries per-frame noise in motion); Hi-Z, planar refinement
-    // and the diagnostic scaffolding are gone.
-    internal static class SsrRenderer
+    // The passes, their sizes, their values and the denoiser are here, for both SPT versions. SsrRenderer.Game.cs of each has
+    // Render, which finds the camera, its matrices and the picture and calls Passes, and what else the game or the engine
+    // does differently. SPT 4.1 draws at once. SPT 5.0 records into a command buffer: PassMaterial, PassTarget, Graphics.
+    //
+    // The tracer is VIEW-SPACE (see the shader header). The trace consumes only the projection pair and the view rotation.
+    internal static partial class SsrRenderer
     {
-        private static Material _mat;
-        internal static Material Mat => _mat;
+        private static PassMaterial _mat;
+        internal static PassMaterial Mat => _mat;
         // "Off-Screen Rays Ray-Traced": the passes that make the rays (SsrRtRays) and read TraceSix's answers (-2 = not looked up)
         private static int _pRtRays = -2, _pWorldRtOpen = -2, _pWorldRtCol = -2;
         private static readonly int IdGiReflFrame = Shader.PropertyToID("_GiRtReflFrame");
@@ -47,7 +47,7 @@ namespace ReflectSix.Source
         }
 
         // How the trace draws its ray this frame (SSRRTRAYS draws the same): x = stochastic, y = the new denoiser's sampler and
-        // sequence, z = the frame index - as Render sets _SsrStochastic / _SsrDn / _SsrFrameIdx.
+        // sequence, z = the frame index - as Passes sets _SsrStochastic / _SsrDn / _SsrFrameIdx.
         internal static Vector4 SampleFor(bool halfRes)
         {
             bool dn = _mat != null && DenoiserReady();
@@ -55,7 +55,7 @@ namespace ReflectSix.Source
                 ((dn && halfRes) ? (Time.frameCount >> 2) : Time.frameCount) & 1023, 0f);
         }
 
-        // The pixel the half-res trace traces within each 2 x 2 this frame (as Render sets _SsrQuadOfs around the trace).
+        // The pixel the half-res trace traces within each 2 x 2 this frame (as Passes sets _SsrQuadOfs around the trace).
         internal static Vector4 QuadOfsFor(bool halfRes)
         {
             if (_mat == null || !halfRes || !DenoiserReady()) return Vector4.zero;
@@ -66,7 +66,7 @@ namespace ReflectSix.Source
         private static float _nextProbeLog;
         private static float _nextDnLog;
         private static float _rainFlowEnv;      // live rain envelope (trails RainController.Intensity)
-        private static int _rainEnvFrame = -1;  // once-per-frame guard (Render fires per eye in VR)
+        private static int _rainEnvFrame = -1;  // once-per-frame guard (Passes runs per eye in VR)
 
         // Pass indices in Assets/ScreenSpaceReflections.shader (PINNED — keep in sync with the shader).
         private const int PassTrace = 0;     // the trace, at whatever resolution it's blitted at -> hit records
@@ -179,15 +179,7 @@ namespace ReflectSix.Source
                         read += n;
                     }
                     if (read != data.Length) throw new IOException("resource missing or short (" + read + " bytes)");
-                    Texture2D t = new Texture2D(128, 128, TextureFormat.RGB24, false, true)
-                    {
-                        filterMode = FilterMode.Point,
-                        wrapMode = TextureWrapMode.Repeat,
-                        hideFlags = HideFlags.HideAndDontSave,
-                    };
-                    t.LoadRawTextureData(data);
-                    t.Apply(false, true);
-                    _blue = t;
+                    _blue = NoiseTexture(data);
                 }
             }
             catch (System.Exception e)
@@ -204,28 +196,18 @@ namespace ReflectSix.Source
         // Denoiser v2 adds: info (reprojection + history length, ping-pong), geo (last frame's surface),
         // prevInvProj (to rebuild last frame's view positions). `dn` records which path wrote the
         // history — the two store different things, so a switch restarts accumulation.
-        // SCOPES (2026-10-08): this was keyed by eye alone. The scope's camera carries TOD_Scattering too
-        // (OpticComponentUpdater mirrors the main camera's onto it), so the hook fires for it, and on
-        // flatscreen both it and the main camera are "Mono" - at different sizes. They took turns
-        // finding the buffers the wrong size: every frame while scoped, each released and re-created its
-        // history, denoiser and gloss targets and started its accumulation over. Players: "SSR hurts
-        // performance a lot, especially looking through a scope."
-        private class EyeHistory
+        private partial class EyeHistory
         {
-            public Camera cam;
-            public RenderTexture read, write;
-            public RenderTexture infoRead, infoWrite, geo;
-            public RenderTexture stabRead, stabWrite;   // (1.0.0) "Stabilize Output": the stabilized reflection, ping-pong
-            public RenderTexture gloss;
+            public PassTarget read, write;
+            public PassTarget infoRead, infoWrite, geo;
+            public PassTarget stabRead, stabWrite;   // (1.0.0) "Stabilize Output": the stabilized reflection, ping-pong
+            public PassTarget gloss;
             public int glossMips;
             public Matrix4x4 prevView, prevProjNoJit, prevInvProj;
             public bool valid, dn, stabValid;
             public int lastFrame;   // the frame this view was last drawn in
         }
-        private static readonly Dictionary<long, EyeHistory> _history = new Dictionary<long, EyeHistory>();
-        private static readonly List<long> _dead = new List<long>();
-
-        private static void Drop(ref RenderTexture rt)
+        private static void Drop(ref PassTarget rt)
         {
             if (rt == null) return;
             rt.Release();
@@ -242,40 +224,6 @@ namespace ReflectSix.Source
             hb.valid = false;
         }
 
-        // Every view's buffers (a raid's cameras are gone once the next scene loads).
-        public static void ClearViews()
-        {
-            foreach (EyeHistory hb in _history.Values) DropAll(hb);
-            _history.Clear();
-            DropVoxCopies();
-            _scope.Clear();
-            _thermal.Clear();
-        }
-
-        // A scope's picture is a second camera (the game's optic camera), and it gets reflections of its own
-        // ("Reflections In Scopes"): its own history and buffers (View), restarted with every aim (the camera
-        // is switched off in between), and its own roof grid around what it is aimed at (SsrSkyGrid.Scope).
-        // With the setting off it is left entirely to the game - no ReflectSix reflections there, and the game's
-        // own SSR not suppressed there either (SuppressGameSsrPatch) - as from 2026-10-08, when the scope
-        // shared the main view's buffers and both were rebuilt every frame.
-        private static readonly Dictionary<int, bool> _scope = new Dictionary<int, bool>();
-        private static readonly Dictionary<int, ThermalVision> _thermal = new Dictionary<int, ThermalVision>();
-
-        // Does this scope's picture get reflections? Not with the setting off, and never a thermal sight: its
-        // picture is heat, drawn by an effect of its own over whatever is under it.
-        public static bool ScopeActive(Camera cam)
-        {
-            if (cam == null || !SsrConfig.Enabled.Value || !SsrConfig.ScopeRefl.Value) return false;
-            int id = cam.GetInstanceID();
-            if (!_thermal.TryGetValue(id, out ThermalVision tv))
-            {
-                tv = cam.GetComponent<ThermalVision>();
-                _thermal[id] = tv;
-            }
-            return tv == null || !tv.enabled || !tv.On;
-        }
-
-        // What a scope is aimed at: where its roof grid is centred. Nothing in reach = a point well out.
         // TraceSix's voxel world, as ReflectSix.shader's copy of its march reads it (worldSkyOpen): TraceSix publishes
         // the layout's number with the volumes, and a volume that is built has a voxel size in its origin's w.
         private const float GiVoxFormat = 1f;
@@ -298,16 +246,15 @@ namespace ReflectSix.Source
         // two volumes wide, 16 MB a volume, redrawn - a slice a draw - when TraceSix has rebuilt the volume it
         // was made from. TraceSix says so with a build count (_GiVoxStamp, 0.24.25 on); without one the copies
         // could go stale behind a door, so there are none and the march reads the voxels as before.
-        // Called from Render: TraceSix publishes in Update, so a copy made here is this frame's volume.
+        // Called from Passes: TraceSix publishes in Update, so a copy made here is this frame's volume.
         private static readonly int IdGiVoxStamp = Shader.PropertyToID("_GiVoxStamp"), IdGiVoxRes = Shader.PropertyToID("_GiVoxRes");
         private static readonly int IdVxSrc = Shader.PropertyToID("_SsrVxSrc"), IdVxSlice = Shader.PropertyToID("_SsrVxSlice");
         private static readonly int[] IdGiVox = { Shader.PropertyToID("_GiVox0"), Shader.PropertyToID("_GiVox1"), Shader.PropertyToID("_GiVox2"), Shader.PropertyToID("_GiVox3") };
         private static readonly int[] IdVxCov = { Shader.PropertyToID("_SsrVxCov0"), Shader.PropertyToID("_SsrVxCov1"), Shader.PropertyToID("_SsrVxCov2"), Shader.PropertyToID("_SsrVxCov3") };
-        private static readonly RenderTexture[] _vxCov = new RenderTexture[4];
+        private static readonly PassTarget[] _vxCov = new PassTarget[4];
         private static readonly Texture[] _vxCovSrc = new Texture[4];
         private static readonly Vector4[] _vxCovOrg = new Vector4[4];
         private static readonly float[] _vxCovStamp = new float[4];
-        private static CommandBuffer _vxCb;
         private static int _vxCovDrawn;          // volumes redrawn so far (the debug log)
 
         private static bool VoxCopies()
@@ -321,12 +268,12 @@ namespace ReflectSix.Source
                 if (org.w <= 0f) continue;                      // not built: the march never asks it
                 Texture src = Shader.GetGlobalTexture(IdGiVox[l]);
                 if (stamp[l] <= 0f || src == null) return false;
-                RenderTexture rt = _vxCov[l];
+                PassTarget rt = _vxCov[l];
                 bool fresh = rt == null || rt.height != res || !rt.IsCreated();
                 if (fresh)
                 {
                     Drop(ref _vxCov[l]);
-                    rt = new RenderTexture(res * 2, res, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
+                    rt = new PassTarget(res * 2, res, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.Linear)
                     {
                         name = "ReflectSix Voxel Coverage " + l, dimension = TextureDimension.Tex3D, volumeDepth = res,
                         filterMode = FilterMode.Bilinear, wrapMode = TextureWrapMode.Clamp, useMipMap = false, hideFlags = HideFlags.DontSave
@@ -334,20 +281,9 @@ namespace ReflectSix.Source
                     if (!rt.Create()) { rt.Release(); Object.Destroy(rt); return false; }
                     _vxCov[l] = rt;
                 }
-                if (fresh || !ReferenceEquals(src, _vxCovSrc[l]) || org != _vxCovOrg[l] || stamp[l] != _vxCovStamp[l])
+                if (fresh || !EngineCalls.IsSame(src, _vxCovSrc[l]) || org != _vxCovOrg[l] || stamp[l] != _vxCovStamp[l])
                 {
-                    if (_vxCb == null) _vxCb = new CommandBuffer { name = "ReflectSix Voxel Coverage" };
-                    _vxCb.Clear();
-                    _vxCb.SetGlobalTexture(IdVxSrc, src);
-                    for (int z = 0; z < res; z++)
-                    {
-                        _vxCb.SetGlobalFloat(IdVxSlice, z);
-                        _vxCb.SetRenderTarget(new RenderTargetIdentifier(rt, 0, CubemapFace.Unknown, z));
-                        _vxCb.DrawProcedural(Matrix4x4.identity, _mat, PassVxCopy, MeshTopology.Triangles, 3);
-                    }
-                    RenderTexture was = RenderTexture.active;
-                    Graphics.ExecuteCommandBuffer(_vxCb);
-                    RenderTexture.active = was;
+                    DrawVoxCopy(src, rt, res);
                     _vxCovSrc[l] = src;
                     _vxCovOrg[l] = org;
                     _vxCovStamp[l] = stamp[l];
@@ -367,36 +303,11 @@ namespace ReflectSix.Source
             }
         }
 
+        // What a scope is aimed at: where its roof grid is centred. Nothing in reach = a point well out.
         private static Vector3 AimPoint(Vector3 from, Vector3 fwd)
         {
             return Physics.Raycast(from + fwd * 2f, fwd, out RaycastHit hit, 600f, Physics.DefaultRaycastLayers, QueryTriggerInteraction.Ignore)
                 ? hit.point : from + fwd * 150f;
-        }
-
-        public static bool IsScope(Camera cam)
-        {
-            if (cam == null) return false;
-            int id = cam.GetInstanceID();
-            if (!_scope.TryGetValue(id, out bool scope))
-            {
-                scope = cam.GetComponent<EFT.CameraControl.OpticComponentUpdater>() != null;
-                _scope[id] = scope;
-            }
-            return scope;
-        }
-
-        // The state of one camera's one eye. Views whose camera is gone are let go when a new one arrives.
-        private static EyeHistory View(Camera cam, Camera.MonoOrStereoscopicEye eye)
-        {
-            long key = ((long)cam.GetInstanceID() << 2) | (long)(int)eye;
-            if (_history.TryGetValue(key, out EyeHistory hb)) return hb;
-            _dead.Clear();
-            foreach (KeyValuePair<long, EyeHistory> kv in _history)
-                if (kv.Value.cam == null) { DropAll(kv.Value); _dead.Add(kv.Key); }
-            foreach (long k in _dead) _history.Remove(k);
-            hb = new EyeHistory { cam = cam };
-            _history[key] = hb;
-            return hb;
         }
 
         private static void EnsureHistory(EyeHistory hb, int w, int h)
@@ -404,8 +315,8 @@ namespace ReflectSix.Source
             if (hb.read != null && hb.read.width == w && hb.read.height == h) return;
             Drop(ref hb.read);
             Drop(ref hb.write);
-            hb.read = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
-            hb.write = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.read = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.write = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
             hb.valid = false;   // resolution changed -> stale history, restart accumulation
         }
 
@@ -414,9 +325,9 @@ namespace ReflectSix.Source
             if (hb.geo != null && hb.geo.width == w && hb.geo.height == h) return;
             ReleaseDenoiserTargets(hb);
             // Half floats throughout: the info target stores uv DELTAS (small numbers), not absolute uvs.
-            hb.infoRead = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
-            hb.infoWrite = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
-            hb.geo = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Point };
+            hb.infoRead = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.infoWrite = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.geo = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Point };
             hb.valid = false;
         }
 
@@ -437,8 +348,8 @@ namespace ReflectSix.Source
             if (hb.stabRead != null && hb.stabRead.width == w && hb.stabRead.height == h) return;
             Drop(ref hb.stabRead);
             Drop(ref hb.stabWrite);
-            hb.stabRead = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
-            hb.stabWrite = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.stabRead = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
+            hb.stabWrite = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf) { filterMode = FilterMode.Bilinear };
             hb.stabValid = false;
         }
 
@@ -471,26 +382,25 @@ namespace ReflectSix.Source
                 _passCount = _mat.FindPass("SSRCOUNT");
                 _passProbe = _mat.FindPass("SSRPROBE");
             }
-            return _passCount >= 0 && _passProbe >= 0 && SystemInfo.supportsAsyncGPUReadback;
+            return _passCount >= 0 && _passProbe >= 0 && SsrBench.CanRead;
         }
 
         // How much of the picture reflects, by the test every pass makes.
-        private static void CountReflecting(RenderTexture sceneCopy)
+        private static void CountReflecting(PassTarget sceneCopy)
         {
             SsrBench.ShareAsk = false;
             if (!BenchPasses()) { SsrBench.NoCount(); return; }
-            RenderTextureFormat fmt = SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.R8) ? RenderTextureFormat.R8 : RenderTextureFormat.ARGB32;
-            RenderTexture rt = new RenderTexture(sceneCopy.width, sceneCopy.height, 0, fmt, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point };
+            PassTarget rt = new PassTarget(sceneCopy.width, sceneCopy.height, 0, SsrBench.CountFormat, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point };
             Graphics.Blit(sceneCopy, rt, _mat, _passCount);
             SsrBench.Count(rt);
         }
 
         // How the rays go: the trace once more with this frame's uniforms, into a target of the trace's size.
-        private static void ProbeTrace(RenderTexture sceneCopy, int w, int h)
+        private static void ProbeTrace(PassTarget sceneCopy, int w, int h)
         {
             SsrBench.ProbeAsk = false;
             if (!BenchPasses() || !SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.ARGBFloat)) { SsrBench.NoProbe(); return; }
-            RenderTexture rt = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point };
+            PassTarget rt = new PassTarget(w, h, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear) { filterMode = FilterMode.Point };
             Graphics.Blit(sceneCopy, rt, _mat, _passProbe);
             SsrBench.Probe(rt);
         }
@@ -512,12 +422,12 @@ namespace ReflectSix.Source
         // Glossy prefilter pyramid: mip 0 = the shaded reflections, each level below a blurred half-res
         // downsample. The composite cone-traces it. Same Blit+CopyTexture machinery as ever; Trilinear so
         // fractional LODs blend smoothly between levels. One per view, like the history.
-        private static void BuildGlossPyramid(EyeHistory hb, RenderTexture refl, int w, int h)
+        private static void BuildGlossPyramid(EyeHistory hb, PassTarget refl, int w, int h)
         {
             if (hb.gloss == null || hb.gloss.width != w || hb.gloss.height != h)
             {
                 Drop(ref hb.gloss);
-                hb.gloss = new RenderTexture(w, h, 0, RenderTextureFormat.ARGBHalf)
+                hb.gloss = new PassTarget(w, h, 0, RenderTextureFormat.ARGBHalf)
                 {
                     useMipMap = true,
                     autoGenerateMips = false,
@@ -528,33 +438,25 @@ namespace ReflectSix.Source
                 hb.glossMips = 1;
                 while (hb.glossMips < 6 && (Mathf.Min(w, h) >> hb.glossMips) >= 8) hb.glossMips++;
             }
-            RenderTexture _gloss = hb.gloss;
+            PassTarget _gloss = hb.gloss;
             int _glossMips = hb.glossMips;
 
             Graphics.CopyTexture(refl, 0, 0, _gloss, 0, 0);
-            RenderTexture prev = refl;
+            PassTarget prev = refl;
             for (int i = 1; i < _glossMips; i++)
             {
-                RenderTexture cur = RenderTexture.GetTemporary(
+                PassTarget cur = PassTarget.GetTemporary(
                     Mathf.Max(1, w >> i), Mathf.Max(1, h >> i), 0, RenderTextureFormat.ARGBHalf);
                 cur.filterMode = FilterMode.Bilinear;
                 Graphics.Blit(prev, cur, _mat, PassGlossDown);
                 Graphics.CopyTexture(cur, 0, 0, _gloss, 0, i);
-                if (prev != refl) RenderTexture.ReleaseTemporary(prev);
+                if (prev != refl) PassTarget.ReleaseTemporary(prev);
                 prev = cur;
             }
-            if (prev != refl) RenderTexture.ReleaseTemporary(prev);
+            if (prev != refl) PassTarget.ReleaseTemporary(prev);
 
             _mat.SetTexture("_SsrGlossTex", _gloss);
             _mat.SetFloat("_SsrGlossMaxMip", _glossMips - 1);
-        }
-
-        // Max absolute element difference between two matrices (the live-vs-getter probe).
-        private static float MatDelta(Matrix4x4 a, Matrix4x4 b)
-        {
-            float d = 0f;
-            for (int i = 0; i < 16; i++) d = Mathf.Max(d, Mathf.Abs(a[i] - b[i]));
-            return d;
         }
 
         // Double-precision 4x4 inverse (glMatrix cofactor scheme). Matrix4x4.inverse is float32; its
@@ -605,56 +507,10 @@ namespace ReflectSix.Source
             return r;
         }
 
-        private static Vector3 FarRay(Matrix4x4 invProj, float u, float v)
+        // Everything drawn for one picture: source is the picture, read and written in place. projNoJit: the projection without
+        // the sub-pixel shift, for the reprojection.
+        private static void Passes(Camera cam, bool scope, Camera.MonoOrStereoscopicEye eye, Matrix4x4 view, Matrix4x4 proj, Matrix4x4 projNoJit, PassTarget source)
         {
-            Vector4 q = invProj * new Vector4(u * 2f - 1f, v * 2f - 1f, 1f, 1f);
-            return new Vector3(q.x / q.w, q.y / q.w, q.z / q.w);
-        }
-
-        // viewRayToFar(uv) is a plane in uv whenever the projection's w does not depend on x and y - every
-        // projection the game renders with. Handed to the shader as three vectors (two mads a tap instead of
-        // a matrix and a divide); the flag stays 0, and the shader uses the matrix, if a projection ever is not.
-        private static void SetFarRay(Matrix4x4 invProj)
-        {
-            Vector3 r0 = FarRay(invProj, 0f, 0f);
-            Vector3 rx = FarRay(invProj, 1f, 0f) - r0, ry = FarRay(invProj, 0f, 1f) - r0;
-            float err = Mathf.Max((FarRay(invProj, 1f, 1f) - (r0 + rx + ry)).magnitude,
-                                  (FarRay(invProj, 0.3f, 0.7f) - (r0 + rx * 0.3f + ry * 0.7f)).magnitude);
-            bool plane = err <= 1e-4f * Mathf.Max(r0.magnitude, 1f);
-            _mat.SetVector("_SsrRay0", new Vector4(r0.x, r0.y, r0.z, plane ? 1f : 0f));
-            _mat.SetVector("_SsrRayX", rx);
-            _mat.SetVector("_SsrRayY", ry);
-        }
-
-        public static void Render(TOD_Scattering scattering, RenderTexture source)
-        {
-            if (_mat == null) LoadShader();
-            if (_mat == null) return;                       // bundle missing -> scene stays vanilla
-
-            Camera cam = scattering.GetComponent<Camera>();
-            if (cam == null) return;
-            bool scope = IsScope(cam);
-            if (scope && !ScopeActive(cam)) return;
-
-            cam.depthTextureMode |= DepthTextureMode.Depth; // the tracer walks the depth buffer
-
-            // Per-eye view/projection (mono in flatscreen, each eye in VR). VR eye projections are
-            // off-axis asymmetric, so they MUST come from the stereo getters. The LIVE projection matrix
-            // is the raster's (verified: nothing in EFT rewrites camera state between raster and image
-            // effects), and it carries whatever sub-pixel jitter the raster used — TAA on flatscreen,
-            // VRJitterComponent under VR upscalers — so rays and depth share one lattice automatically.
-            Camera.MonoOrStereoscopicEye eye = (Camera.current != null) ? Camera.current.stereoActiveEye : cam.stereoActiveEye;
-            // LIVE matrices for BOTH modes (2026-07-17). This hook fires mid-eye-render, where the live
-            // camera matrices ARE the raster truth for the eye being drawn — exactly what flatscreen
-            // (which works) reads. The old VR path guessed the eye via Camera.current.stereoActiveEye and
-            // pulled the stereo getters; any staleness/eye-mix there costs centimetre depth error that
-            // only GRAZING rays notice (steep rays cross silhouettes decisively) — the VR-only grazing
-            // failure fingerprint. The eye enum stays for history keying; the debug log prints the
-            // live-vs-getter delta so a mismatch shows up as a number, not a vibe.
-            Matrix4x4 view = cam.worldToCameraMatrix;
-            Matrix4x4 proj = cam.projectionMatrix;
-            Matrix4x4 projNoJit = cam.nonJitteredProjectionMatrix;   // reprojection pair: AVERAGE jitter, don't chase it
-
             // View-space tracer uniforms (the whole matrix diet: projection pair + view rotation).
             Matrix4x4 invProj = InverseD(proj);
             _mat.SetMatrix("_SsrProjM", proj);
@@ -692,12 +548,12 @@ namespace ReflectSix.Source
             _mat.SetFloat("_SsrGameReflInt", Mathf.Max(gameReflInt, 0f));
             // (a view that renders ours always has the game's SSR suppressed with the setting: SuppressGameSsrPatch)
             _mat.SetFloat("_SsrGameSsrOff", SsrConfig.SuppressGameSsr.Value ? 1f : 0f);
-            _mat.SetFloat("_SsrGpuiFoliage", SsrConfig.InstancedFoliage.Value);
+            _mat.SetFloat("_SsrGpuiFoliage", SsrGameAmbient.InstancedFoliage);
             _mat.SetFloat("_SsrGpuiOn", SsrGameAmbient.GpuiDepthValid ? 1f : 0f);
             _mat.SetFloat("_SsrOccRefl", SsrConfig.OcclusionDims.Value ? 1f : 0f);
             _mat.SetFloat("_SsrSelfZ", SsrConfig.SelfExclusion.Value);
             // VR: the headset's lens mask is drawn into depth just past the near plane (measured 1.01 cm at near 1 cm)
-            bool vrEye = cam.stereoEnabled || eye != Camera.MonoOrStereoscopicEye.Mono;
+            bool vrEye = EngineCalls.IsStereo(cam) || eye != Camera.MonoOrStereoscopicEye.Mono;
             _mat.SetFloat("_SsrMaskDepth", vrEye ? cam.nearClipPlane * 2f : 0f);
             _mat.SetFloat("_SsrSkimMin", SsrConfig.SkimRejection.Value);
             _mat.SetFloat("_SsrSpecAA", SsrConfig.SpecularAA.Value);
@@ -754,9 +610,8 @@ namespace ReflectSix.Source
             bool worldOn = !scope && SsrConfig.WorldRays.Value && _mat.passCount > PassWorld && GiVoxelsUp();
             bool voxOn = worldOn && skyMapOn;
             _mat.SetFloat("_SsrVoxOn", voxOn ? 1f : 0f);
-            // "Off-Screen Rays Ray-Traced": TraceSix traced this frame's rays (SsrRtRays made them at AfterReflections, for
+            // "Off-Screen Rays Ray-Traced": TraceSix traced this frame's rays (SsrRtRays made them before the lighting, for
             // the trace's size) - its answers stand in for the voxel march, one to a trace pixel.
-            if (!scope && !cam.stereoEnabled && cam.GetComponent<SsrRtRays>() == null) cam.gameObject.AddComponent<SsrRtRays>();
             int traceW = halfRes ? (source.width + 1) / 2 : source.width, traceH = halfRes ? (source.height + 1) / 2 : source.height;
             float giReflAt = Shader.GetGlobalFloat(IdGiReflFrame);
             bool rtOn = worldOn && SsrConfig.WorldRaysRt.Value && PassRtRays >= 0 && SsrRtRays.OfferedFrame == Time.frameCount
@@ -822,25 +677,8 @@ namespace ReflectSix.Source
             if (SsrConfig.Debug.Value && Time.unscaledTime >= _nextProbeLog)
             {
                 _nextProbeLog = Time.unscaledTime + 5f;
-                // Buffer-registration probe (the flatscreen round-11 lesson, re-run for VR): the trace
-                // assumes source, the camera viewport, and the depth texture share one pixel lattice.
-                // A mismatch here = errors that GROW with ray length (contact reflections fine, distant
-                // objects never found) — check these agree before chasing anything in the shader.
-                RenderTexture dt = Shader.GetGlobalTexture("_CameraDepthTexture") as RenderTexture;
-                Camera pc = Camera.current != null ? Camera.current : cam;
-                // Live-vs-stereo-getter deltas: nonzero here = the old getter path was tracing with
-                // matrices that are NOT what rastered this eye (the VR grazing-failure suspect).
-                string mdelta = "";
-                if (eye != Camera.MonoOrStereoscopicEye.Mono)
-                {
-                    Camera.StereoscopicEye sE = (eye == Camera.MonoOrStereoscopicEye.Right)
-                        ? Camera.StereoscopicEye.Right : Camera.StereoscopicEye.Left;
-                    mdelta = $" dProj={MatDelta(proj, cam.GetStereoProjectionMatrix(sE)):E2}" +
-                             $" dView={MatDelta(view, cam.GetStereoViewMatrix(sE)):E2}";
-                }
                 Plugin.MyLog.LogInfo($"[ReflectSix] {eye}{(scope ? " scope" : "")} src={source.width}x{source.height} " +
-                    $"px={pc.pixelWidth}x{pc.pixelHeight} rect=({pc.rect.x:F3},{pc.rect.y:F3},{pc.rect.width:F3},{pc.rect.height:F3}) " +
-                    $"depth={(dt != null ? dt.width + "x" + dt.height : "null")}{mdelta} " +
+                    PictureDetails(cam, eye, view, proj) +
                     $"sky={(skyMapOn ? (skyMapTex != null ? "CloudSix MAP(seamless)" : "the game's sky cube (no CloudSix map)") : (skyExitOn ? "SCREEN-ONLY(no CloudSix map, no game sky cube: seams at the ray-budget edge)" : "off"))} " +
                     $"offScreenRays={(rtOn ? (rtOnly ? "ALL rays through TraceSix ray tracing (no screen-space march)" : "TraceSix ray tracing (one mirror ray per trace pixel, what it hits shown)") : voxOn ? (SsrConfig.WorldRaysSoft.Value ? "TraceSix voxels (soft edges" + (vxCov ? ", filtered copies, " + _vxCovDrawn + " redrawn so far)" : ", read voxel by voxel)") : "TraceSix voxels") + ", one march per " + block + "x" + block + " trace pixels" : "roof grid")} " +
                     $"rainFlow={rainFlow:F2}");
@@ -857,13 +695,13 @@ namespace ReflectSix.Source
                 useMipMap = true,
                 autoGenerateMips = false,
             };
-            RenderTexture sceneCopy = RenderTexture.GetTemporary(scDesc);
+            PassTarget sceneCopy = PassTarget.GetTemporary(scDesc);
             sceneCopy.filterMode = FilterMode.Trilinear;
             // Every other temporary, named here so that a frame stopped early (the cost log: SsrBench.UpTo)
             // lets go of whatever it has by then.
-            RenderTexture minZ8 = null, minZ64 = null, alphaRT = null, rayRT = null, recFull = null, recHalf = null, world = null, worldCol = null;
-            RenderTexture reflFull = null, guide = null, pre = null, accum = null, filtered = null;
-            RenderTexture reflHalf = null, preHalf = null, upFull = null;     // Half-Resolution Denoising
+            PassTarget minZ8 = null, minZ64 = null, alphaRT = null, rayRT = null, recFull = null, recHalf = null, world = null, worldCol = null;
+            PassTarget reflFull = null, guide = null, pre = null, accum = null, filtered = null;
+            PassTarget reflHalf = null, preHalf = null, upFull = null;     // Half-Resolution Denoising
             int upTo = SsrBench.UpTo;
             // Copy THROUGH the sanitize pass (NaN kill + 2000 radiance cap) so the mip chain is built
             // from a scrubbed image — GenerateMips averages, so one raw hot pixel would otherwise
@@ -884,8 +722,8 @@ namespace ReflectSix.Source
             {
                 int w8 = (source.width + 7) / 8, h8 = (source.height + 7) / 8;
                 int w64 = (w8 + 7) / 8, h64 = (h8 + 7) / 8;
-                minZ8 = RenderTexture.GetTemporary(w8, h8, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
-                minZ64 = RenderTexture.GetTemporary(w64, h64, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+                minZ8 = PassTarget.GetTemporary(w8, h8, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+                minZ64 = PassTarget.GetTemporary(w64, h64, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
                 minZ8.filterMode = minZ64.filterMode = FilterMode.Point;
                 minZ8.wrapMode = minZ64.wrapMode = TextureWrapMode.Clamp;
                 _mat.SetVector("_SsrMinZ8Size", new Vector4(w8, h8, 1f / w8, 1f / h8));
@@ -906,8 +744,8 @@ namespace ReflectSix.Source
                 // Debug views: full-res raw single-frame trace — shows the tracer's true output.
                 _mat.SetFloat("_SsrTraceScale", 1f);
                 Graphics.Blit(sceneCopy, source, _mat, PassDebug);
-                if (minZ8 != null) { RenderTexture.ReleaseTemporary(minZ8); RenderTexture.ReleaseTemporary(minZ64); }
-                RenderTexture.ReleaseTemporary(sceneCopy);
+                if (minZ8 != null) { PassTarget.ReleaseTemporary(minZ8); PassTarget.ReleaseTemporary(minZ64); }
+                PassTarget.ReleaseTemporary(sceneCopy);
                 return;
             }
 
@@ -918,7 +756,7 @@ namespace ReflectSix.Source
             if (!scope) SsrBench.See(source.width, source.height, dn, voxOn, _marchCan == 1, marchSet);
             if (fast)
             {
-                alphaRT = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
+                alphaRT = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.RFloat, RenderTextureReadWrite.Linear);
                 alphaRT.filterMode = FilterMode.Point;
                 Graphics.Blit(sceneCopy, alphaRT, _mat, PassDnAlpha);
                 _mat.SetTexture("_SsrAlphaTex", alphaRT);
@@ -930,14 +768,14 @@ namespace ReflectSix.Source
             // 1) Trace into a full-res HIT-RECORD buffer (uv offset to the hit, hit distance, confidence).
             // ARGBFloat, not Half: a half-quantized whole-screen uv offset moves the colour fetch by most
             // of a pixel on far hits.
-            recFull = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBFloat);
+            recFull = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBFloat);
             recFull.filterMode = FilterMode.Point;
             if (halfRes)
             {
                 // Ceil'd half size: EFT's resolution scaling produces ODD source sizes; the pixel-ID
                 // mapping in trace/upsample assumes half pixel h <-> full texels 2h/2h+1 everywhere.
                 int hw = (source.width + 1) / 2, hh = (source.height + 1) / 2;
-                recHalf = RenderTexture.GetTemporary(hw, hh, 0, RenderTextureFormat.ARGBFloat);
+                recHalf = PassTarget.GetTemporary(hw, hh, 0, RenderTextureFormat.ARGBFloat);
                 recHalf.filterMode = FilterMode.Point;
                 _mat.SetVector("_SsrQuadOfs", quadOfs);
                 _mat.SetFloat("_SsrTraceScale", 2f);
@@ -955,8 +793,8 @@ namespace ReflectSix.Source
             }
             if (minZ8 != null)
             {
-                RenderTexture.ReleaseTemporary(minZ8);
-                RenderTexture.ReleaseTemporary(minZ64);
+                PassTarget.ReleaseTemporary(minZ8);
+                PassTarget.ReleaseTemporary(minZ64);
                 minZ8 = minZ64 = null;
             }
             if (upTo == 3) goto done;
@@ -967,8 +805,8 @@ namespace ReflectSix.Source
             if (rtOn)
             {
                 // TraceSix's answers (_GiRtRefl, one per trace pixel), re-packed: how much got out + the surface, and what was hit
-                world = RenderTexture.GetTemporary(traceW, traceH, 0, RenderTextureFormat.ARGBHalf);
-                worldCol = RenderTexture.GetTemporary(traceW, traceH, 0, RenderTextureFormat.ARGBHalf);
+                world = PassTarget.GetTemporary(traceW, traceH, 0, RenderTextureFormat.ARGBHalf);
+                worldCol = PassTarget.GetTemporary(traceW, traceH, 0, RenderTextureFormat.ARGBHalf);
                 world.filterMode = worldCol.filterMode = FilterMode.Point;
                 Graphics.Blit(sceneCopy, world, _mat, _pWorldRtOpen);
                 Graphics.Blit(sceneCopy, worldCol, _mat, _pWorldRtCol);
@@ -978,8 +816,8 @@ namespace ReflectSix.Source
             }
             else if (voxOn)
             {
-                RenderTexture recs = halfRes ? recHalf : recFull;
-                world = RenderTexture.GetTemporary((recs.width + block - 1) / block, (recs.height + block - 1) / block, 0, RenderTextureFormat.ARGBHalf);
+                PassTarget recs = halfRes ? recHalf : recFull;
+                world = PassTarget.GetTemporary((recs.width + block - 1) / block, (recs.height + block - 1) / block, 0, RenderTextureFormat.ARGBHalf);
                 world.filterMode = FilterMode.Point;
                 if (!halfRes) _mat.SetTexture("_SsrHitTex", recFull);
                 Graphics.Blit(sceneCopy, world, _mat, PassWorld);
@@ -1022,7 +860,7 @@ namespace ReflectSix.Source
             // 2) Shade the records at full res into the reflection buffer. v2 outputs DEMODULATED
             // radiance (the composite applies the material) and sizes each ray's prefilter by how much
             // history the pixel already has.
-            reflFull = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
+            reflFull = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
             reflFull.filterMode = FilterMode.Bilinear;
             _mat.SetTexture("_SsrHitTex", recFull);   // also read by the composite (hit distance -> cone)
             if (dn)
@@ -1033,12 +871,12 @@ namespace ReflectSix.Source
                     // The surface packed for whoever reads a NEIGHBOUR's (the resolve's reused rays, the
                     // blurs' taps), and every traced ray's hit shaded once at trace resolution: the resolve
                     // then reads a finished ray where it used to shade each of its four again per pixel.
-                    guide = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    guide = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
                     guide.filterMode = FilterMode.Point;   // packed values: never interpolated
                     Graphics.Blit(sceneCopy, guide, _mat, PassDnGuide);
                     _mat.SetTexture("_SsrGuideTex", guide);
-                    RenderTexture recs = halfRes ? recHalf : recFull;
-                    rayRT = RenderTexture.GetTemporary(recs.width, recs.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+                    PassTarget recs = halfRes ? recHalf : recFull;
+                    rayRT = PassTarget.GetTemporary(recs.width, recs.height, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
                     rayRT.filterMode = FilterMode.Point;
                     Graphics.Blit(sceneCopy, rayRT, _mat, PassDnRay);
                     _mat.SetTexture("_SsrRayTex", rayRT);
@@ -1046,7 +884,7 @@ namespace ReflectSix.Source
                 if (upTo == 5) { thisView.valid = false; goto done; }
                 if (halfAll)
                 {
-                    reflHalf = RenderTexture.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
+                    reflHalf = PassTarget.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
                     reflHalf.filterMode = FilterMode.Bilinear;
                     Graphics.Blit(sceneCopy, reflHalf, _mat, _pDnShadeH);
                 }
@@ -1069,10 +907,9 @@ namespace ReflectSix.Source
             if (!SsrConfig.Stochastic.Value) capRough = capMirror;
             // Motion vectors only when the camera already renders them and the buffer shares our pixel
             // lattice (EFT renders through sub-viewports under resolution scaling).
-            Texture mvTex = Shader.GetGlobalTexture("_CameraMotionVectorsTexture");
             bool mvOn = dn && useMotionVectors
                         && (cam.depthTextureMode & DepthTextureMode.MotionVectors) != 0
-                        && mvTex != null && mvTex.width == source.width && mvTex.height == source.height;
+                        && MotionVectorsFit(source);
             _mat.SetFloat("_SsrMvOn", mvOn ? 1f : 0f);
             _mat.SetVector("_SsrDnFrames", new Vector4(capRough, capMirror,
                 dbg == ESsrDebugView.HistoryLength ? 1f : (dbg == ESsrDebugView.MotionCheck ? 2f : 0f), 0f));
@@ -1083,13 +920,13 @@ namespace ReflectSix.Source
             bool blurOn = dn && temporal && SsrConfig.Stochastic.Value && SsrConfig.DenoiseBlur.Value
                           && _mat.passCount > PassDnBlur;
             _mat.SetFloat("_SsrBlurOn", blurOn ? 1f : 0f);
-            RenderTexture frame = reflFull;      // what the temporal passes take as this frame
+            PassTarget frame = reflFull;      // what the temporal passes take as this frame
             float blurTurn = (Time.frameCount & 1023) * 0.618034f;
             if (blurOn)
             {
                 if (guide == null)               // a bundle with the blurs but without the shared ray shading
                 {
-                    guide = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                    guide = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
                     guide.filterMode = FilterMode.Point;
                     Graphics.Blit(sceneCopy, guide, _mat, PassDnGuide);
                     _mat.SetTexture("_SsrGuideTex", guide);
@@ -1101,7 +938,7 @@ namespace ReflectSix.Source
                 if (halfAll)
                 {
                     // half res from the half-res resolve
-                    preHalf = RenderTexture.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
+                    preHalf = PassTarget.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
                     preHalf.filterMode = FilterMode.Bilinear;
                     _mat.SetTexture("_SsrDnIn", reflHalf);
                     _mat.SetFloat("_SsrDnInHalf", 1f);
@@ -1112,12 +949,12 @@ namespace ReflectSix.Source
                 {
                     // half res from the full-res resolve, then back to full res: wide lobes from the half-res
                     // blur, narrow ones blurred at full res as before (blended over halfBlurLo..Hi px of radius)
-                    preHalf = RenderTexture.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
+                    preHalf = PassTarget.GetTemporary(dnW, dnH, 0, RenderTextureFormat.ARGBHalf);
                     preHalf.filterMode = FilterMode.Bilinear;
                     _mat.SetTexture("_SsrDnIn", reflFull);
                     _mat.SetFloat("_SsrDnInHalf", 0f);
                     Graphics.Blit(sceneCopy, preHalf, _mat, _pDnBlurH);
-                    pre = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
+                    pre = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
                     pre.filterMode = FilterMode.Bilinear;
                     _mat.SetTexture("_SsrDnIn", preHalf);
                     _mat.SetVector("_SsrDnUpA", new Vector4(0f, halfBlurLo, halfBlurHi, 0f));
@@ -1126,7 +963,7 @@ namespace ReflectSix.Source
                 }
                 else
                 {
-                    pre = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
+                    pre = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
                     pre.filterMode = FilterMode.Bilinear;
                     Graphics.Blit(reflFull, pre, _mat, PassDnBlur);
                     frame = pre;
@@ -1135,7 +972,7 @@ namespace ReflectSix.Source
             else if (halfAll) frame = reflHalf;   // (not reached: Everything needs the blurs)
             if (upTo == 7) { thisView.valid = false; goto done; }
 
-            RenderTexture resolved = reflFull;
+            PassTarget resolved = reflFull;
             Texture dnInfo = Texture2D.blackTexture;
             if (temporal)
             {
@@ -1157,10 +994,10 @@ namespace ReflectSix.Source
                         // accumulate, then (the blurs on) blur by how much history each pixel has: that is the
                         // new history. The cost log's row without that blur accumulates straight into it.
                         bool postBlur = blurOn && upTo != 8;
-                        RenderTexture acc = h.write;
+                        PassTarget acc = h.write;
                         if (postBlur)
                         {
-                            accum = RenderTexture.GetTemporary(halfAll ? dnW : source.width, halfAll ? dnH : source.height, 0, RenderTextureFormat.ARGBHalf);
+                            accum = PassTarget.GetTemporary(halfAll ? dnW : source.width, halfAll ? dnH : source.height, 0, RenderTextureFormat.ARGBHalf);
                             accum.filterMode = FilterMode.Bilinear;
                             acc = accum;
                         }
@@ -1205,14 +1042,14 @@ namespace ReflectSix.Source
                 if (dn)
                 {
                     Graphics.Blit(sceneCopy, h.geo, _mat, halfAll ? _pDnGeoH : PassDnGeo);
-                    RenderTexture ti = h.infoRead; h.infoRead = h.infoWrite; h.infoWrite = ti;
+                    PassTarget ti = h.infoRead; h.infoRead = h.infoWrite; h.infoWrite = ti;
                     dnInfo = h.infoRead;
                     h.prevInvProj = invProj;
                 }
                 h.prevView = view;
                 h.prevProjNoJit = projNoJit;
                 h.valid = true;
-                RenderTexture t = h.read; h.read = h.write; h.write = t;
+                PassTarget t = h.read; h.read = h.write; h.write = t;
                 resolved = h.read;
             }
             // 3a) (1.0.0) "Stabilize Output" (NVIDIA ReBLUR's temporal stabilization, DNSTABILIZE): the denoised reflection
@@ -1228,7 +1065,7 @@ namespace ReflectSix.Source
                 _mat.SetTexture("_SsrStabRef", accum);
                 _mat.SetVector("_SsrStab", new Vector4(stabFrames, stabBox, h.stabValid ? 1f : 0f, stabFloor));
                 Graphics.Blit(resolved, h.stabWrite, _mat, _pDnStab);
-                RenderTexture ts = h.stabRead; h.stabRead = h.stabWrite; h.stabWrite = ts;
+                PassTarget ts = h.stabRead; h.stabRead = h.stabWrite; h.stabWrite = ts;
                 resolved = h.stabRead;
             }
             if (h != null) h.stabValid = stabOn;
@@ -1256,7 +1093,7 @@ namespace ReflectSix.Source
             _mat.SetTexture("_SsrDnInfo", dnInfo);
             if (dn && temporal && useSpatialFilter && SsrConfig.Stochastic.Value && !blurOn)
             {
-                filtered = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
+                filtered = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
                 filtered.filterMode = FilterMode.Bilinear;
                 _mat.SetVector("_SsrDnFilter", new Vector4(filterSpacing, filterSpacingFresh, 0f, 0f));
                 Graphics.Blit(resolved, filtered, _mat, PassDnFilter);
@@ -1274,7 +1111,7 @@ namespace ReflectSix.Source
             bool upInComposite = halfAll && resolved != reflFull;
             if (upInComposite && glossOn)
             {
-                upFull = RenderTexture.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
+                upFull = PassTarget.GetTemporary(source.width, source.height, 0, RenderTextureFormat.ARGBHalf);
                 upFull.filterMode = FilterMode.Bilinear;
                 _mat.SetTexture("_SsrDnIn", resolved);
                 _mat.SetVector("_SsrDnUpA", new Vector4(1f, 0f, 0f, 0f));
@@ -1296,48 +1133,22 @@ namespace ReflectSix.Source
             // A frame stopped early (the cost log) has a temporary as the target: the camera's own is bound
             // again before any of them is let go.
             if (upTo != 0) Graphics.SetRenderTarget(source);
-            if (minZ8 != null) { RenderTexture.ReleaseTemporary(minZ8); RenderTexture.ReleaseTemporary(minZ64); }
-            if (filtered != null) RenderTexture.ReleaseTemporary(filtered);
-            if (guide != null) RenderTexture.ReleaseTemporary(guide);
-            if (alphaRT != null) RenderTexture.ReleaseTemporary(alphaRT);
-            if (rayRT != null) RenderTexture.ReleaseTemporary(rayRT);
-            if (pre != null) RenderTexture.ReleaseTemporary(pre);
-            if (accum != null) RenderTexture.ReleaseTemporary(accum);
-            if (reflHalf != null) RenderTexture.ReleaseTemporary(reflHalf);
-            if (preHalf != null) RenderTexture.ReleaseTemporary(preHalf);
-            if (upFull != null) RenderTexture.ReleaseTemporary(upFull);
-            if (recHalf != null) RenderTexture.ReleaseTemporary(recHalf);
-            if (world != null) RenderTexture.ReleaseTemporary(world);
-            if (worldCol != null) RenderTexture.ReleaseTemporary(worldCol);
-            if (reflFull != null) RenderTexture.ReleaseTemporary(reflFull);
-            if (recFull != null) RenderTexture.ReleaseTemporary(recFull);
-            RenderTexture.ReleaseTemporary(sceneCopy);
-        }
-
-        public static void LoadShader()
-        {
-            if (_mat != null || _triedLoad) return;
-            _triedLoad = true;
-            try
-            {
-                // (renamed from SSRSix 2026-10-16: the bundle "ssr" with "ssrMat" became "reflectsix" with "reflectSixMat")
-                string bundlePath = Path.Combine(BepInEx.Paths.PluginPath, "ReflectSix", "Assets", "reflectsix");
-                AssetBundle bundle = File.Exists(bundlePath) ? AssetBundle.LoadFromFile(bundlePath) : null;
-                if (bundle == null)
-                {
-                    Plugin.MyLog.LogError("[ReflectSix] Failed to load AssetBundle at " + bundlePath + " - build the 'reflectsix' bundle in Unity and copy it there.");
-                    return;
-                }
-                _mat = bundle.LoadAsset<Material>("reflectSixMat");
-                if (_mat == null)
-                    Plugin.MyLog.LogError("[ReflectSix] 'reflectSixMat' material not found in the bundle (an old SSRSix bundle?).");
-                else
-                    Plugin.LogDetail("[ReflectSix] Material loaded.");
-            }
-            catch (System.Exception e)
-            {
-                Plugin.MyLog.LogError("[ReflectSix] Shader load failed: " + e);
-            }
+            if (minZ8 != null) { PassTarget.ReleaseTemporary(minZ8); PassTarget.ReleaseTemporary(minZ64); }
+            if (filtered != null) PassTarget.ReleaseTemporary(filtered);
+            if (guide != null) PassTarget.ReleaseTemporary(guide);
+            if (alphaRT != null) PassTarget.ReleaseTemporary(alphaRT);
+            if (rayRT != null) PassTarget.ReleaseTemporary(rayRT);
+            if (pre != null) PassTarget.ReleaseTemporary(pre);
+            if (accum != null) PassTarget.ReleaseTemporary(accum);
+            if (reflHalf != null) PassTarget.ReleaseTemporary(reflHalf);
+            if (preHalf != null) PassTarget.ReleaseTemporary(preHalf);
+            if (upFull != null) PassTarget.ReleaseTemporary(upFull);
+            if (recHalf != null) PassTarget.ReleaseTemporary(recHalf);
+            if (world != null) PassTarget.ReleaseTemporary(world);
+            if (worldCol != null) PassTarget.ReleaseTemporary(worldCol);
+            if (reflFull != null) PassTarget.ReleaseTemporary(reflFull);
+            if (recFull != null) PassTarget.ReleaseTemporary(recFull);
+            PassTarget.ReleaseTemporary(sceneCopy);
         }
     }
 }

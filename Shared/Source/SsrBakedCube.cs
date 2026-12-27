@@ -42,7 +42,7 @@ namespace ReflectSix.Source
             else if (_world != null) Scan();
         }
 
-        // Plugin.Update. Scans at the raid's start (the map, the player's kit and the bots' and loot's that load with it),
+        // Every frame. Scans at the raid's start (the map, the player's kit and the bots' and loot's that load with it),
         // 15 s later for stragglers, and a few seconds after anyone new is in the raid (a bot wave loads its gear then).
         public static void Tick()
         {
@@ -85,7 +85,7 @@ namespace ReflectSix.Source
         {
             int set = 0;
             Dictionary<string, int> shaders = SsrConfig.Debug.Value ? new Dictionary<string, int>() : null;
-            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+            foreach (Material m in EngineCalls.FindLoaded<Material>())
             {
                 // Solid surfaces only: glass and other see-through ones draw after the reflections are put on the
                 // picture, so their own cubemap is the only reflection they have. Glass by name too: the glass-block
@@ -121,7 +121,7 @@ namespace ReflectSix.Source
         {
             if (_orig.Count == 0) return;
             int back = 0;
-            foreach (Material m in Resources.FindObjectsOfTypeAll<Material>())
+            foreach (Material m in EngineCalls.FindLoaded<Material>())
             {
                 if (m == null) continue;
                 int id = m.GetInstanceID();

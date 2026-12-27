@@ -16,11 +16,11 @@ Support my work on Ko-fi: https://ko-fi.com/matsix
 
 ## Requirements
 
-- SPT 4.1.
+- SPT 4.1 or SPT 5.0. Each has its own download.
 
 ## Install
 
-1. Extract the release into your SPT folder. You should end up with:
+1. Extract the release for your SPT version into your SPT folder. You should end up with:
    ```
    BepInEx/plugins/ReflectSix/ReflectSix.dll
    BepInEx/plugins/ReflectSix/Assets/reflectsix
@@ -44,8 +44,8 @@ These are the main ones. The Advanced view has many more.
 | Reflection Softness | 0 | Extra blur on every reflection. 0 is razor sharp. |
 | Rain Streaks On Walls | 0.4 | Strength of the rain running down walls. |
 | Game Gloss Curve | Strength | The game SSR's strength curve: half-glossy surfaces (leaves, wet grass, painted metal) reflect far less, mirror-like ones stay the same. StrengthAndBlur softens those reflections too; Off is the old curve. |
-| Instanced Foliage Reflection | 0.25 | Reflection kept on the grass and plants the game draws with GPU Instancer. 0.25 is the game's own share; 1 is no change. |
-| Occlusion Dims Reflections | On | The game's own occlusion rule for its sky reflection, applied to these. Trees and grass are drawn fully occluded, so rain gloss on leaves stays dim; crevices reflect less too. |
+| Instanced Foliage Reflection | 0.25 | Reflection kept on the grass and plants the game draws with GPU Instancer. 0.25 is the game's own share; 1 is no change. (SPT 4.1 only.) |
+| Occlusion Dims Reflections | On | The game's own occlusion rule for its sky reflection, applied to these. Dark crevices and the inside of bushes reflect less. In SPT 4.1 trees and grass are drawn fully occluded, so rain gloss on leaves stays dim too. |
 | Temporal Smoothing | 0.8 | Denoises the reflections, at the cost of some smudging in motion. |
 | Ray Steps | 160 | How far a ray can travel across the screen. |
 | Max Distance | 160 | How far a reflected ray may travel, in metres. |
@@ -75,17 +75,24 @@ If you need frames back:
 ## Building from source
 
 ```sh
-dotnet build ReflectSix.csproj -c Release
+dotnet build ReflectSix.sln -c Release
 ```
 
-The project references the game's DLLs from a local `libs/` folder that isn't in the repository. Copy these
-into it from your SPT install:
+This builds both versions: `bin/Release/SPT41/ReflectSix.dll` and `bin/Release/SPT50/ReflectSix.dll`. `Shared` holds the
+code both use, `SPT41` and `SPT50` what differs. Add `-p:DeployMod=true` to copy each DLL into the game folder set as
+`GameFolder` in its project file.
+
+The SPT 5.0 project reads its references from the SPT 5.0 folder set as `GameFolder` in `SPT50/ReflectSix.SPT50.csproj`.
+Start that game once first.
+
+The SPT 4.1 project references the game's DLLs from a local `libs/` folder that isn't in the repository. Copy these
+into it from your SPT 4.1 install:
 
 - From `EscapeFromTarkov_Data/Managed`: `Assembly-CSharp.dll`, `Comfort.dll`, `Comfort.Unity.dll`, `UnityEngine.dll`, `UnityEngine.CoreModule.dll`, `UnityEngine.PhysicsModule.dll`, `UnityEngine.AssetBundleModule.dll`, `Unity.Postprocessing.Runtime.dll`
 - From `BepInEx/core`: `0Harmony.dll`, `BepInEx.dll`
 - From `BepInEx/plugins/spt`: `spt-reflection.dll`
 
-The reflection shader ships compiled in the `reflectsix` bundle in each release. Its source isn't part of this
+The reflection shader ships compiled in the `reflectsix` bundle in each release, one for each SPT version. Its source isn't part of this
 repository.
 
 ## Credits

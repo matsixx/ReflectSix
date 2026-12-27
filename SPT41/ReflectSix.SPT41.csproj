@@ -1,0 +1,35 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- SPT 4.1 -->
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <DefineConstants>$(DefineConstants);SPT41</DefineConstants>
+    <!-- Also marks the assembly SkipVerification: Mono then lets it read the game's private members through the publicized
+         reference (without it: FieldAccessException at runtime). -->
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <OutputPath>..\bin\$(Configuration)\SPT41\</OutputPath>
+    <GameFolder>F:\SPT4.1</GameFolder>
+  </PropertyGroup>
+
+  <!-- References resolve from the local libs/ folder (DLLs copied from the game Managed + BepInEx, same set as FogSix). -->
+  <ItemGroup>
+    <Reference Include="..\libs\0Harmony.dll" Private="false" />
+    <Reference Include="..\libs\spt-reflection.dll" Private="false" />
+    <Reference Include="..\libs\Assembly-CSharp.dll" Private="false" />
+    <Reference Include="..\libs\BepInEx.dll" Private="false" />
+    <Reference Include="..\libs\Comfort.dll" Private="false" />
+    <Reference Include="..\libs\Comfort.Unity.dll" Private="false" />
+    <Reference Include="..\libs\UnityEngine.dll" Private="false" />
+    <Reference Include="..\libs\UnityEngine.CoreModule.dll" Private="false" />
+    <Reference Include="..\libs\UnityEngine.PhysicsModule.dll" Private="false" />
+    <Reference Include="..\libs\UnityEngine.AssetBundleModule.dll" Private="false" />
+    <Reference Include="..\libs\Unity.Postprocessing.Runtime.dll" Private="false" />
+  </ItemGroup>
+
+  <!-- The shader bundle goes to plugins\ReflectSix\Assets\reflectsix. 4.1 and 5.0 have a bundle of their own. -->
+  <Target Name="DeployToGame" AfterTargets="Build" Condition="'$(DeployMod)' == 'true' And Exists('$(GameFolder)\BepInEx\plugins\ReflectSix')">
+    <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameFolder)\BepInEx\plugins\ReflectSix" />
+    <Message Importance="high" Text="==&gt; ReflectSix.dll deployed to $(GameFolder)\BepInEx\plugins\ReflectSix" />
+  </Target>
+
+</Project>

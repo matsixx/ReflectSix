@@ -11,14 +11,13 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Text;
 using UnityEngine;
-using UnityEngine.Rendering;
 
 namespace ReflectSix.Source
 {
     // Debug: what each part of ReflectSix costs, measured ("Log What SSR Costs"). Steps through a list of set-ups
     // while the player stands still and logs the frame time of each.
     // The switches here are never saved: they override the settings only while a run lasts.
-    internal static class SsrBench
+    internal static partial class SsrBench
     {
         public static bool Off;         // no reflections drawn, as if Enabled were off
         // The frame's passes with the later ones LEFT OUT: a pass is priced by what the frame costs more with
@@ -36,7 +35,7 @@ namespace ReflectSix.Source
         public static bool Running;
         public static bool ShareAsk;    // the main view's next frame counts the pixels that reflect
         public static bool ProbeAsk;    // ... and reads how its rays go
-        public static long OwnTicks;    // Stopwatch ticks spent in SsrRenderer.Render (SsrOpaquePatch, while Running)
+        public static long OwnTicks;    // Stopwatch ticks spent in SsrRenderer.Render (while Running)
 
         private static readonly string[] StageName =
         {
@@ -64,6 +63,7 @@ namespace ReflectSix.Source
 
         //--- how much of the picture reflects, and how the rays go ---------------------------------------------
 
+        // Count and Probe read the pictures back: SsrBench.Readings.cs of each version.
         // -1 = not read back (yet), -2 = the bundle has no pass for it
         private static long _reflecting = -1, _all;
         // How a ray ended (traceSSR's endReason): the rays, and their loop turns / depth reads / crossings bisected.
@@ -80,56 +80,6 @@ namespace ReflectSix.Source
 
         public static void NoCount() { _reflecting = -2; }
         public static void NoProbe() { _probe = -2; }
-
-        // rt: white where a pixel reflects. Let go once read.
-        public static void Count(RenderTexture rt)
-        {
-            _all = (long)rt.width * rt.height;
-            AsyncGPUReadback.Request(rt, 0, r =>
-            {
-                _reflecting = -1;
-                if (!r.hasError)
-                {
-                    var d = r.GetData<byte>();
-                    int stride = Mathf.Max(1, d.Length / Mathf.Max(1, r.width * r.height));
-                    long n = 0;
-                    for (int i = 0; i < d.Length; i += stride) if (d[i] > 127) n++;
-                    _reflecting = n;
-                }
-                Free(rt);
-            });
-        }
-
-        // rt: the probe pass's picture (ARGBFloat: how the ray ended, loop turns, depth reads, crossings bisected).
-        public static void Probe(RenderTexture rt)
-        {
-            AsyncGPUReadback.Request(rt, 0, r =>
-            {
-                if (!r.hasError)
-                {
-                    var d = r.GetData<float>();
-                    for (int e = 0; e < Ends; e++) { _rays[e] = 0; _iters[e] = _reads[e] = _refines[e] = 0.0; _longest[e] = 0f; }
-                    for (int i = 0; i + 3 < d.Length; i += 4)
-                    {
-                        int e = Mathf.Clamp(Mathf.RoundToInt(d[i]), 0, Ends - 1);
-                        _rays[e]++;
-                        _iters[e] += d[i + 1];
-                        _reads[e] += d[i + 2];
-                        _refines[e] += d[i + 3];
-                        if (d[i + 1] > _longest[e]) _longest[e] = d[i + 1];
-                    }
-                    _probe = 1;
-                }
-                Free(rt);
-            });
-        }
-
-        private static void Free(RenderTexture rt)
-        {
-            if (rt == null) return;
-            rt.Release();
-            Object.Destroy(rt);
-        }
 
         //--- the run -----------------------------------------------------------------------------------------
 

@@ -26,7 +26,7 @@ namespace ReflectSix.Source
         ReflectionOnly, // the traced reflection colour on black
         HitDist,        // traced hit distance (sqrt-scaled against Max Distance; black = miss)
         Coherence,      // normal coherence — Specular AA's variance measure (white = flat/coherent, dark = chaotic)
-        InstancedFoliage, // what GPU Instancer drew (blue): where Instanced Foliage Reflection applies
+        InstancedFoliage, // what GPU Instancer drew (blue): where Instanced Foliage Reflection applies (nothing in SPT 5.0: not marked there)
         TraceEnd,       // why each ray ended: green=hit yellow=rejected red=budget blue=miss cyan=sky magenta=selfz
         ProbeRefl,      // the game's baked-probe specular buffer (_CameraReflectionsTexture)
         SceneMip,       // the sanitized scene copy at mip 3 — what the cone fetch / firefly reference read
@@ -89,7 +89,9 @@ namespace ReflectSix.Source
         public static ConfigEntry<bool> RtOnly;
         public static ConfigEntry<bool> NoBakedCube;
         public static ConfigEntry<ESsrGlossCurve> GlossCurve;
+#if SPT41
         public static ConfigEntry<float> InstancedFoliage;
+#endif
         public static ConfigEntry<bool> OcclusionDims;
 
         // Quality / performance
@@ -142,7 +144,11 @@ namespace ReflectSix.Source
             SuppressGameSsr = config.Bind("General", "Disable Tarkov SSR Render", true,
                 "Disables Tarkov's built in SSR");
             Debug = config.Bind("General", "Debug Log", false,
+#if SPT41
                 Adv("Log diagnostics (reflection-probe census, shader-load status)."));
+#else
+                Adv("Log diagnostics (what each picture is drawn with, the roof grid)."));
+#endif
             DebugView = config.Bind("General", "Debug View", ESsrDebugView.Off,
                 Adv("Fullscreen diagnostic overlays. Normals/Smoothness/SpecColor visualize the G-buffer " +
                     "inputs — check these FIRST if reflections misbehave: black/garbage means the tracer " +
@@ -183,16 +189,22 @@ namespace ReflectSix.Source
                 "seen edge-on follows smoothness cubed, so a half-glossy surface (leaves, wet grass, painted metal) " +
                 "reflects far less while mirror-like ones (water, glass) stay as they are. StrengthAndBlur = its blur " +
                 "too: everything that is not mirror-like reflects softer. Off = the reflection as before.");
+#if SPT41
             InstancedFoliage = config.Bind("Look", "Instanced Foliage Reflection", 0.25f,
                 new ConfigDescription("How much reflection is kept on what the game draws with GPU Instancer - grass and " +
                     "the plants it draws. 0.25 = the game's own share for them; 1 = no change. Needs the game's SSR " +
                     "setting, TAA or an upscaler on (they make GPU Instancer write the depth this is read from). " +
                     "Debug View = InstancedFoliage shows those pixels in blue.",
                     new AcceptableValueRange<float>(0f, 1f)));
+#endif
             OcclusionDims = config.Bind("Look", "Occlusion Dims Reflections", true,
                 "The game's own rule for its sky reflection, applied to these: a surface reflects less the more the game " +
+#if SPT41
                 "marks it as occluded. The game draws every tree and grass blade as fully occluded, so the gloss rain puts " +
                 "on leaves stays dim (rain raises their occlusion only a little); dark crevices reflect less too. Off = " +
+#else
+                "marks it as occluded, so dark crevices and the inside of bushes reflect less. Off = " +
+#endif
                 "occlusion is ignored. Debug View = Occlusion shows it (black = no reflection).");
 
             // ---- Look: advanced tuning ----

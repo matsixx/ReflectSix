@@ -78,6 +78,8 @@ namespace ReflectSix.Source
             }
         }
 
+        public static float InstancedFoliage => SsrConfig.InstancedFoliage.Value;
+
         // GPU Instancer wrote its motion-vector depth (_CameraMotionVectorsDepth) this frame: it has managers and draws
         // motion vectors (on with the game's SSR setting, TAA or an upscaler). Without managers the ambient pass binds
         // a black texture, which reads as "not drawn by it" anyway.

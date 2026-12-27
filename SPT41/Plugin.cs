@@ -16,7 +16,7 @@ using UnityEngine.SceneManagement;
 
 namespace ReflectSix
 {
-    [BepInPlugin("com.matsix.reflectsix", "ReflectSix", "1.0.4")]
+    [BepInPlugin("com.matsix.reflectsix", "ReflectSix", ModVersion.Text)]
     public class Plugin : BaseUnityPlugin
     {
         public static ManualLogSource MyLog;
