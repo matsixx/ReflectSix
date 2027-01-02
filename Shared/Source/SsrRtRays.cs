@@ -11,14 +11,11 @@ using UnityEngine.Rendering;
 
 namespace ReflectSix.Source
 {
-    // "Off-Screen Rays Ray-Traced" (2026-10-16): the rays that leave the picture traced by TraceSix's hardware ray tracing.
-    // TraceSix hands its rays to its D3D12 side before the game lights the frame, and the trace runs beside the lighting;
-    // this makes ReflectSix's own ones in time to go with them: once the main camera's GBuffer is finished, one ray per
-    // trace pixel (ReflectSix.shader SSRRTRAYS - the pixel and ray the trace traces there this frame), published as
-    // _SsrRtRayO / _SsrRtRayD with the frame they are for (_SsrRtRayFrame). Each is the ray the trace draws there this
-    // frame (the mirror, or a GGX lobe sample with the same noise), not just the mirror. TraceSix traces them, lights their ends and
-    // publishes _GiRtRefl (_GiRtReflFrame); SsrRenderer's world passes read that instead of marching the voxels.
-    // Only while TraceSix's rays run on this camera (_GiRtFrame) and flatscreen (TraceSix's ray tracing is not in VR).
+    // "Off-Screen Rays Ray-Traced" and "Reflections Ray-Traced Only": rays for TraceSix's ray tracing, which is under way before the
+    // game lights the frame. Once the main camera's GBuffer is finished, one ray per trace pixel (ReflectSix.shader SSRRTRAYS: the one
+    // the trace would draw there this frame), published as _SsrRtRayO / _SsrRtRayD with their frame (_SsrRtRayFrame). TraceSix traces
+    // them, lights their ends and publishes _GiRtRefl (_GiRtReflFrame) for SsrRenderer.
+    // Only while TraceSix's rays run on this camera (_GiRtFrame), and flatscreen (TraceSix's ray tracing is not in VR).
     // SsrRtRays.Camera.cs of each version puts the buffer on the camera.
     internal partial class SsrRtRays
     {
@@ -28,7 +25,7 @@ namespace ReflectSix.Source
             IdCamPos = Shader.PropertyToID("_SsrRtCamPos"), IdGrid = Shader.PropertyToID("_SsrRtGrid"), IdQuad = Shader.PropertyToID("_SsrRtQuad"),
             IdSample = Shader.PropertyToID("_SsrRtSample");
         // How far a reflection ray looks, metres: past that it reached the sky.
-        public static float RayLength = 300f;
+        private const float RayLength = 300f;
 
         // The frame the rays were made for and their size (the trace's): SsrRenderer takes TraceSix's answers only for these.
         public static int OfferedFrame = -1, OfferW, OfferH;
@@ -37,11 +34,10 @@ namespace ReflectSix.Source
 
         private static bool Wanted(Camera cam)
         {
-            PassMaterial mat = SsrRenderer.Mat;
-            int pass = SsrRenderer.PassRtRays;
+            if (SsrRenderer.Mat == null || !SsrConfig.Enabled.Value || !SsrConfig.WorldRays.Value || !SsrConfig.WorldRaysRt.Value
+                || !SsrConfig.SkyRefl.Value || EngineCalls.IsStereo(cam)) return false;
             float giAt = Shader.GetGlobalFloat(IdGiRtFrame);
-            return mat != null && pass >= 0 && SsrConfig.Enabled.Value && SsrConfig.WorldRays.Value && SsrConfig.WorldRaysRt.Value
-                        && SsrConfig.SkyRefl.Value && !EngineCalls.IsStereo(cam) && giAt > 0f && Time.frameCount - giAt <= 2f;
+            return giAt > 0f && Time.frameCount - giAt <= 2f;
         }
 
         // This frame's rays into the buffer, right before the camera draws
@@ -64,9 +60,9 @@ namespace ReflectSix.Source
             buffer.SetGlobalVector(IdCamPos, new Vector4(cp.x, cp.y, cp.z, 0f));
             buffer.SetGlobalVector(IdGrid, new Vector4(half ? 2f : 1f, RayLength, w, h));
             buffer.SetGlobalVector(IdQuad, SsrRenderer.QuadOfsFor(half));
-            buffer.SetGlobalVector(IdSample, SsrRenderer.SampleFor(half));   // (the trace's ray this frame, not the mirror)
+            buffer.SetGlobalVector(IdSample, SsrRenderer.SampleFor(half));
             SetTargets(buffer);
-            buffer.DrawProcedural(Matrix4x4.identity, SsrRenderer.Mat, SsrRenderer.PassRtRays, MeshTopology.Triangles, 3);
+            buffer.DrawProcedural(Matrix4x4.identity, SsrRenderer.Mat, SsrRenderer.Pass.RtRays, MeshTopology.Triangles, 3);
             Shader.SetGlobalTexture(IdRayO, _o);
             Shader.SetGlobalTexture(IdRayD, _d);
             Shader.SetGlobalFloat(IdRayFrame, Time.frameCount);

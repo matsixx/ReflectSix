@@ -78,7 +78,7 @@ namespace ReflectSix.Source
             {
                 buffer.SetGlobalFloat(IdVxSlice, z);
                 buffer.SetRenderTarget(rt.Id, 0, CubemapFace.Unknown, z);
-                buffer.DrawProcedural(Matrix4x4.identity, _mat, PassVxCopy, MeshTopology.Triangles, 3);
+                buffer.DrawProcedural(Matrix4x4.identity, _mat, Pass.VxCopy, MeshTopology.Triangles, 3);
             }
         }
 
@@ -136,18 +136,23 @@ namespace ReflectSix.Source
                 Plugin.MyLog.LogError("[ReflectSix] Shader bundle missing or damaged: " + bundlePath + ". The game's own reflections stay on.");
                 return false;
             }
+            PassMaterial found = null;
+            Shader water = null, waves = null, waveMake = null;
             foreach (Object asset in bundle.LoadAllAssets(Il2CppType.Of<Material>()))
             {
                 Material material = asset.TryCast<Material>();
-                if (material == null || material.name != "reflectSixMat") continue;
+                if (material == null) continue;
                 Shader shader = material.shader;
                 if (!shader.isSupported) continue;
                 // Unity does not see references held by a plugin: without this a map change unloads them.
                 shader.hideFlags |= HideFlags.DontUnloadUnusedAsset;
-                _mat = new PassMaterial(new Material(shader) { hideFlags = HideFlags.DontSave });
+                if (material.name == "reflectSixWaterMat") water = shader;
+                else if (material.name == "reflectSixWavesMat") waves = shader;
+                else if (material.name == "reflectSixWaveMakeMat") waveMake = shader;
+                else if (material.name == "reflectSixMat") found = new PassMaterial(new Material(shader) { hideFlags = HideFlags.DontSave });
             }
-            if (_mat == null) Plugin.MyLog.LogError("[ReflectSix] No usable 'reflectSixMat' in the shader bundle. The game's own reflections stay on.");
-            else Plugin.LogDetail("[ReflectSix] Material loaded.");
+            Take(found);
+            SsrWater.SetShaders(water, waves, waveMake);
             return _mat != null;
         }
     }

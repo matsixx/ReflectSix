@@ -15,7 +15,7 @@ namespace ReflectSix.Source
 {
     // The game's "Reflective" shaders (p0/Reflective/Bumped Specular SMap and its kin, on map concrete and tiles, guns,
     // gear) add a fixed cubemap into the lighting buffer in their deferred pass: reflect(view, normal) -> _Cube -> x the
-    // main texture's alpha (its gloss mask) -> x _ReflectColor -> x a fresnel term -> emission (decoded 2026-10-17). One
+    // main texture's alpha (its gloss mask) -> x _ReflectColor -> x a fresnel term -> emission. One
     // pre-baked picture of somewhere else, in every room, day or night, wherever the gloss mask is bright - and the real
     // reflections land on top of it. The puddle decals (Decal/Water Deferred Decal) do the same: _Cube x _CubemapColor (+
     // _EmissionColor) into their emission only - their gloss in the G-buffer is _SpecColor, untouched. While ReflectSix is
@@ -46,10 +46,12 @@ namespace ReflectSix.Source
         // 15 s later for stragglers, and a few seconds after anyone new is in the raid (a bot wave loads its gear then).
         public static void Tick()
         {
+            SsrWaterShape.Frame();
             GameWorld gw = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
             if (!ReferenceEquals(_world, null) && (_world == null || gw != _world))
             {
                 Restore();            // the raid is over (its world destroyed) or another began
+                SsrWaterShape.Forget();
                 _world = null;
                 _due.Clear();
             }
@@ -70,7 +72,9 @@ namespace ReflectSix.Source
             bool run = false;
             for (int i = _due.Count - 1; i >= 0; i--)
                 if (_due[i] <= now) { _due.RemoveAt(i); run = true; }
-            if (run && Want) Scan();
+            if (!run) return;
+            if (Want) Scan();
+            SsrWater.Apply();
         }
 
         // Another scan in about this many seconds, unless one is already due in the 3 s before then.

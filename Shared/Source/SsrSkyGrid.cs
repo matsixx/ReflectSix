@@ -12,28 +12,15 @@ using UnityEngine;
 
 namespace ReflectSix.Source
 {
-    // Roof-occlusion grid for the sky-map reflection fallback. When CloudSix publishes its sky map, EVERY
-    // reflection ray that finds nothing on screen takes the map (the shader's "one sky source" rule), so
-    // this grid is the only thing that keeps sky out of a reflection: a small world-anchored grid, each
-    // cell answering "is there open sky over this spot?". Reflecting surfaces look up THEIR cell, so an
-    // outdoor puddle seen from a doorway keeps its sky while the indoor floor next to it doesn't. The
-    // runtime stand-in for baked local reflection probes / sky-occlusion data.
+    // "Is there open sky over this spot?", for the rays that find nothing: a small grid that stands still in the world, and each
+    // reflecting surface asks its own cell, so a puddle seen from a doorway keeps its sky and the floor inside gets none.
     //
-    // A cell is roofed when either says so:
-    //  - a physics ray straight up from its centre hits something (a roof the game did not mark), or
-    //  - its centre is inside one of the game's own shelter volumes (IndoorTrigger: the boxes its rain,
-    //    exposure and reverb go by; FogSix thins its fog by the same ones).
-    // The ray alone called Reserve's bunkers open sky (2026-10-08): underground, a cell's centre is mostly
-    // solid earth beside the corridor, and from there the ray hits nothing - terrain and ground colliders
-    // are one-sided, seen from above only. The shelter volumes are boxes around whole interiors, earth
-    // between the corridors included, so they do not have that blind spot.
+    // A cell is roofed when a physics ray straight up from its centre hits something, or when its centre is inside one of the
+    // game's shelter volumes (IndoorTrigger, which its rain, exposure and reverb go by). Underground the ray alone does not do:
+    // a cell's centre is mostly earth beside the corridor, and ground colliders are only hit from above.
     //
-    // Two grids (2026-10-10): one around the player for the main view, one around what a scope is aimed at.
-    // The shader clamps a lookup to the grid's edge, so through a scope - everything in view 100 m and more
-    // away - the player's own grid answered with one edge cell for the whole picture: aiming out of a
-    // doorway at a puddle took the roof over the player, aiming into a far shed took the sky over him.
-    // The scope reads both: a point inside the player's grid is answered there, else by the aim point's,
-    // a point in neither by the one whose edge is nearer (ApplyNear).
+    // Two grids: round the player for the main view, round what a scope is aimed at. The scope reads both: a point inside the
+    // player's grid is answered there, else by the aim point's, a point in neither by the one whose edge is nearer (ApplyNear).
     internal sealed partial class SsrSkyGrid
     {
         private const int N = 8;            // N x N cells (must match SSR_SKYGRID_N in the shader)
@@ -114,8 +101,7 @@ namespace ReflectSix.Source
                 _originX = ox; _originZ = oz; _originValid = true;
             }
 
-            // Every cell not looked at yet is looked at now: Apply gives an unknown cell open sky, and the scope's
-            // grid shifts with every move of its aim point.
+            // (an unknown cell counts as open sky)
             for (int i = 0; i < N * N; i++)
                 if (!_known[i]) Probe(i, at.y);
 
@@ -139,7 +125,6 @@ namespace ReflectSix.Source
         {
             FillOpen(_open);
             mat.SetFloatArray("_SsrSkyGrid", _open);
-            mat.SetFloat("_SsrSkyTopOn", 0f);   // the shader's column-height rule (a first try at this) stays off
             mat.SetVector("_SsrSkyGridParams", new Vector4(_originX, _originZ, 1f / CELL, N));
         }
 

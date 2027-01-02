@@ -13,8 +13,7 @@ namespace ReflectSix.Source
 {
     internal sealed class ConfigurationManagerAttributes { public bool? IsAdvanced; }
 
-    // What the debug views show. Normals / Smoothness / SpecColor are the G-buffer probe — the FIRST thing
-    // to check when reflections misbehave: black/garbage means the tracer has no surface data at this hook.
+    // Normals / Smoothness / SpecColor first when reflections misbehave: black or garbage = no surface data here
     internal enum ESsrDebugView
     {
         Off,
@@ -57,7 +56,7 @@ namespace ReflectSix.Source
     {
         Fast,           // one depth read a loop turn; a ray that stays behind something is not refined again at every sample
         FastExact,      // one depth read a loop turn, every crossing refined: the same hits as Previous
-        Previous,       // the march as it was up to 2026-10-13 (refines inside the step, skips empty screen blocks)
+        Previous,       // refines inside the step, skips empty screen blocks
     }
 
     internal static class SsrConfig
@@ -88,6 +87,11 @@ namespace ReflectSix.Source
         public static ConfigEntry<bool> WorldRaysRt;
         public static ConfigEntry<bool> RtOnly;
         public static ConfigEntry<bool> NoBakedCube;
+        public static ConfigEntry<bool> BetterWater;
+        public static ConfigEntry<float> WaterMirror;
+        public static ConfigEntry<bool> WaterWaves;
+        public static ConfigEntry<float> WaveHeight;
+        public static ConfigEntry<bool> WavesFollowWind;
         public static ConfigEntry<ESsrGlossCurve> GlossCurve;
 #if SPT41
         public static ConfigEntry<float> InstancedFoliage;
@@ -134,8 +138,7 @@ namespace ReflectSix.Source
             Enabled = config.Bind("General", "Enabled", true,
                 "Screen-space reflections on glossy surfaces (water, puddles, glass, wet ground). Works " +
                 "flatscreen and in VR (per-eye).");
-            // NOTE: BepInEx forbids ' (and = " [ ] etc.) in section/KEY names — an apostrophe here threw
-            // in Bind and killed the whole plugin Awake. Descriptions may contain them; keys must not.
+            // (BepInEx: no ' = " [ ] in a section's or key's name - Bind throws and the plugin does not start)
             ScopeRefl = config.Bind("General", "Reflections In Scopes", true,
                 "Reflections in the picture a magnified scope shows, too. While you aim through one the " +
                 "reflections are worked out a second time for that picture, so they cost about as much again " +
@@ -161,10 +164,9 @@ namespace ReflectSix.Source
                     "the fast march refining every crossing, with half the ray steps, with one, with mirror rays " +
                     "only; then Half-Resolution Denoising off, blurs only, everything, off) and writes each one's frame time to the log, with the share of the picture that " +
                     "reflects and how the rays go (how they end, how many turns of the loop they run). The frame " +
-                    "cap is lifted while it runs and the reflections come and go (unticks itself). Needs the " +
-                    "rebuilt 'ssr' bundle."));
+                    "cap is lifted while it runs and the reflections come and go (unticks itself)."));
 
-            // ---- Look: the everyday knobs (not advanced) ----
+            // ---- Look: the everyday settings ----
             Intensity = config.Bind("Look", "Intensity", 1.0f,
                 new ConfigDescription("Strength of the reflections. 1 = physically-motivated (fresnel-weighted); " +
                     "lower if surfaces look like chrome mirrors, raise for a stylized wet look.",
@@ -188,7 +190,7 @@ namespace ReflectSix.Source
                 "How strong a surface's reflection is for its smoothness. Strength = the game's own SSR: the reflection " +
                 "seen edge-on follows smoothness cubed, so a half-glossy surface (leaves, wet grass, painted metal) " +
                 "reflects far less while mirror-like ones (water, glass) stay as they are. StrengthAndBlur = its blur " +
-                "too: everything that is not mirror-like reflects softer. Off = the reflection as before.");
+                "too: everything that is not mirror-like reflects softer. Off = Unity's own curve.");
 #if SPT41
             InstancedFoliage = config.Bind("Look", "Instanced Foliage Reflection", 0.25f,
                 new ConfigDescription("How much reflection is kept on what the game draws with GPU Instancer - grass and " +
@@ -280,14 +282,15 @@ namespace ReflectSix.Source
                     "against the map's real triangles instead of marched through its voxels (the very ray that left): exact " +
                     "shapes, no light through thin walls or roofs, and an off-screen ray shows what it HIT - lit by TraceSix " +
                     "(the sun, lamps and bounce light there) - not only whether it reached the sky. Its colour comes from " +
-                    "TraceSix's Ray-Traced Textures (a small copy of each texture; off = the voxels' coarser colours). Bots, " +
-                    "loot and grass are not in it. Off, or without the ray tracing: the voxel march."));
+                    "TraceSix's Ray-Traced Textures (a small copy of each texture; off = the voxels' coarser colours). The " +
+                    "loose loot near you is in it, and with TraceSix's Trace Characters on the characters near you, " +
+                    "grass is not. Off, or without the ray tracing: the voxel march."));
             RtOnly = config.Bind("Look", "Reflections Ray-Traced Only", true,
                 Adv("With Off-Screen Rays Ray-Traced running: no screen-space trace at all - every reflection is what a " +
-                    "mirror ray from the surface hits in TraceSix's ray-traced scene (lit by TraceSix), or the sky past it. " +
+                    "ray from the surface hits in TraceSix's ray-traced scene (lit by TraceSix), or the sky past it. " +
                     "No screen-space faults (things that leave the picture, rays passing behind objects), but what is on " +
                     "screen is reflected in TraceSix's small texture copies instead of the picture's full detail (the voxels' " +
-                    "colours with its Ray-Traced Textures off), and bots, loot and grass are not reflected. " +
+                    "colours with its Ray-Traced Textures off), and grass is not reflected. " +
                     "Rough surfaces are blurred as the screen-space ones are: each pixel traces a ray from its glossy " +
                     "lobe and the denoiser averages them. The sky past what the rays hit is CloudSix's published sky, else " +
                     "the game's own. Without the ray tracing (VR, TraceSix's ray tracing off), or with Sky In Reflections " +
@@ -300,28 +303,54 @@ namespace ReflectSix.Source
                 "and other see-through surfaces keep theirs.");
             NoBakedCube.SettingChanged += (s, e) => SsrBakedCube.SettingChanged();
             Enabled.SettingChanged += (s, e) => SsrBakedCube.SettingChanged();
+            BetterWater = config.Bind("Look", "Better Water", true,
+                "Draws the game's water (sea, lakes, rivers, flooded rooms) with a shader of our own. Same colours and waves, but it " +
+                "mirrors as strongly as water does (Tarkov's mirrors half to most of the light even looking straight " +
+                "down), stays calmer in the distance, and has no hard outline along the shore and around things that stand in " +
+                "it. Off, or ReflectSix off: the game's water is back.");
+            BetterWater.SettingChanged += (s, e) => SsrWater.Apply();
+            WaterMirror = config.Bind("Look", "Water Mirror Strength", 0.02f, new ConfigDescription(
+                "For Better Water: how much the water mirrors looking straight down (at flat angles all water mirrors strongly). " +
+                "0.02 = real water, 0.06 to 0.12 = clearer reflections near you, 0.44 = Tarkov's sea on SPT 5.0.",
+                new AcceptableValueRange<float>(0.02f, 0.44f)));
+            WaterMirror.SettingChanged += (s, e) => SsrWater.Apply();
+            WaterWaves = config.Bind("Look", "Water Waves", true,
+                "For Better Water: the water's surface really moves. Swell and waves that break and run up the beach on open water, " +
+                "currents with rapids in rivers and streams, small ripples on ponds and in flooded rooms, made for each map from " +
+                "the ground under its water. Only looks: where the water counts as water for the game does not change. Off = a " +
+                "flat surface with a wave pattern, as Tarkov has it.");
+            WaterWaves.SettingChanged += (s, e) => SsrWater.Apply();
+            WaveHeight = config.Bind("Look", "Wave Height", 1f, new ConfigDescription(
+                "For Water Waves: how high the waves are. 1 = a breezy day, 0.5 = calm, 2 = rough.",
+                new AcceptableValueRange<float>(0f, 2f)));
+            WaveHeight.SettingChanged += (s, e) => SsrWater.Apply();
+            WavesFollowWind = config.Bind("Look", "Waves Follow Wind", true,
+                "For Water Waves: the raid's wind moves the water. Ponds and lakes lie almost still when it is calm and get rough when " +
+                "it blows, the waves run where the wind does, and gusts go over the water. The swell of the sea keeps its direction. " +
+                "Off = always a light breeze.");
+            Enabled.SettingChanged += (s, e) => SsrWater.Apply();
+            SmoothnessCutoff.SettingChanged += (s, e) => SsrWater.Apply();
 
-            // ---- Performance: the everyday knobs (not advanced) ----
-            // Temporary A/B switch while the new denoiser is being judged in game (Off = the previous path, exactly).
+            // ---- Performance: the everyday settings ----
             NewDenoiser = config.Bind("Performance", "New Denoiser", true,
                 "Reworked glossy-reflection denoiser: filters only the reflected light and applies each " +
                 "pixel's own material afterwards (surface detail stays sharp), keeps history per pixel " +
                 "(checked against last frame's surface, short for mirror-like reflections so they cannot " +
                 "ghost, long for rough ones), and follows moving reflectors. Off = the previous denoiser, " +
-                "for comparison. Needs the rebuilt 'ssr' bundle; with an old bundle the previous path runs.");
+                "for comparison.");
             DenoiseBlur = config.Bind("Performance", "Rough Reflection Denoising", true,
                 "For reflections on rougher surfaces (New Denoiser with Stochastic Reflections on): each " +
                 "frame is blurred along the surface before it is added to the history, and the result once " +
                 "more after, wide where there is little history and about a pixel where there is a lot. " +
                 "Never wider than half of what the surface's own roughness blurs anyway, so sharp and " +
                 "contact reflections are left alone. Off = the denoiser as it was (noisier, and darker " +
-                "where a rough surface reflects something small and bright). Needs the rebuilt 'ssr' bundle.");
+                "where a rough surface reflects something small and bright).");
             Stabilize = config.Bind("Performance", "Stabilize Output", true,
                 "With Rough Reflection Denoising: the finished reflection is also averaged over the last frames " +
                 "(NVIDIA ReBLUR's temporal stabilization), which calms the grain rough surfaces keep - most with " +
                 "Half-Resolution Trace. It may only differ from the frame's own reflection by about that grain and " +
                 "follows the reflection's motion as the history does, so real changes still show at once. Off = each " +
-                "frame's denoised reflection as it is. Needs the rebuilt 'ssr' bundle.");
+                "frame's denoised reflection as it is.");
             HalfDenoise = config.Bind("Performance", "Half-Resolution Denoising", ESsrHalfDenoise.Everything,
                 Adv("Runs parts of the rough-reflection denoiser at half resolution (needs Rough Reflection " +
                     "Denoising). BlursOnly: the blur before the accumulation, for wide (rough) lobes only - " +
@@ -354,7 +383,7 @@ namespace ReflectSix.Source
                     "rays sample finely near their origin — where contact detail lives — and sweep the " +
                     "far field faster. ~3x the reach for the same Ray Steps; long rays stop dying " +
                     "mid-screen. Hits are still refined to sub-pixel precision; the trade is thin " +
-                    "DISTANT objects between coarse samples. 1.0 = constant stride (old behavior).",
+                    "DISTANT objects between coarse samples. 1.0 = constant stride.",
                     new AcceptableValueRange<float>(1f, 1.1f)));
             Thickness = config.Bind("Performance", "Thickness", 2.5f,
                 Adv("How far (metres) a march sample may sink behind the depth buffer and still count as a hit. " +
@@ -378,8 +407,7 @@ namespace ReflectSix.Source
                     "something is not refined again at every sample. FastExact: the same loop with every " +
                     "crossing refined - the same hits as Previous, to compare the picture. Previous: the march " +
                     "as it was. Fast can place a reflection of something thinner than a march stride about a " +
-                    "stride away from where Previous did. Needs the rebuilt 'ssr' bundle (an older one " +
-                    "marches as before)."));
+                    "stride away from where Previous did."));
         }
     }
 }

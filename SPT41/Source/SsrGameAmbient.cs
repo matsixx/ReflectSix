@@ -67,7 +67,7 @@ namespace ReflectSix.Source
                     : "[ReflectSix] No AmbientLight in this raid: reflections fade the pixel toward them (the old blend).");
         }
 
-        // The ambient pass's _ReflectionIntensity this frame; -1 = no ambient pass known (the shader then blends as before).
+        // The ambient pass's _ReflectionIntensity this frame; -1 = no ambient pass known (the shader then fades the picture to the reflection).
         public static float ReflectionIntensity
         {
             get

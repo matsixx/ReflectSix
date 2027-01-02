@@ -33,7 +33,8 @@
     <Reference Include="$(InteropFolder)\UnityEngine.PhysicsModule.dll" Private="false" />
   </ItemGroup>
 
-  <!-- The shader bundle goes to plugins\ReflectSix\Assets\reflectsix. 4.1 and 5.0 have a bundle of their own. -->
+  <!-- The shader bundle goes to plugins\ReflectSix\Assets\reflectsix. 4.1 and 5.0 have a bundle of their own.
+       Assets\reflectsixwater, the water data of the maps, is the same for both. -->
   <Target Name="DeployToGame" AfterTargets="Build" Condition="'$(DeployMod)' == 'true' And Exists('$(GameFolder)\BepInEx\plugins\ReflectSix')">
     <Copy SourceFiles="$(TargetPath)" DestinationFolder="$(GameFolder)\BepInEx\plugins\ReflectSix" />
     <Message Importance="high" Text="==&gt; ReflectSix.dll deployed to $(GameFolder)\BepInEx\plugins\ReflectSix" />

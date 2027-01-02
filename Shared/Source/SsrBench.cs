@@ -20,15 +20,13 @@ namespace ReflectSix.Source
     internal static partial class SsrBench
     {
         public static bool Off;         // no reflections drawn, as if Enabled were off
-        // The frame's passes with the later ones LEFT OUT: a pass is priced by what the frame costs more with
-        // it than without it (done twice, a pass shows what a repeat costs - not its first run in a frame:
-        // TraceSix 0.24.30). 0 = all of them; 1..9 = up to and with StageName[n - 1] (SsrRenderer.Render). Below
-        // 0 nothing is composited: the picture has no reflections while such a row runs.
+        // The frame's passes with the later ones LEFT OUT: a pass is priced by what the frame costs more with it than without it.
+        // 0 = all of them; 1..9 = up to and with StageName[n - 1] (SsrRenderer.Draw), and no reflections in the picture.
         public static int UpTo;
         // The trace's own rows, all with UpTo 3 (nothing after the trace runs, so nothing downstream sees them):
         public static bool NoUpsample;  // stop after the trace itself (half-resolution trace: before its upsample)
         public static int Steps;        // 0 = Ray Steps as set, else this many
-        public static int March = -1;   // -1 = Ray March as set, else the shader's _SsrMarch (0 as it was, 1 fast, 2 fast and exact)
+        public static int March = -1;   // -1 = Ray March as set, else the shader's _SsrMarch (0 previous, 1 fast, 2 fast and exact)
         public static bool NoSkip;      // the march as it was, without its empty-space skip (the buffers are not built)
         public static bool Mirror;      // every ray along the mirror direction, whatever Stochastic Reflections says
         public static int HalfDn = -1;  // -1 = Half-Resolution Denoising as set, else that value (ESsrHalfDenoise)
@@ -53,18 +51,18 @@ namespace ReflectSix.Source
         private static readonly string[] MarchName = { "as it was (Previous)", "Fast", "FastExact" };
 
         // What the main view's last frame ran with.
-        private static int _w, _h, _marchSet;
-        private static bool _dn, _vox, _marchCan;
+        private static int _w, _h, _march;
+        private static bool _dn, _vox;
 
-        public static void See(int w, int h, bool dn, bool vox, bool marchCan, int marchSet)
+        public static void See(int w, int h, bool dn, bool vox, int march)
         {
-            _w = w; _h = h; _dn = dn; _vox = vox; _marchCan = marchCan; _marchSet = marchSet;
+            _w = w; _h = h; _dn = dn; _vox = vox; _march = march;
         }
 
         //--- how much of the picture reflects, and how the rays go ---------------------------------------------
 
         // Count and Probe read the pictures back: SsrBench.Readings.cs of each version.
-        // -1 = not read back (yet), -2 = the bundle has no pass for it
+        // -1 = not read back (yet), -2 = cannot be
         private static long _reflecting = -1, _all;
         // How a ray ended (traceSSR's endReason): the rays, and their loop turns / depth reads / crossings bisected.
         private const int Ends = 7;
@@ -76,7 +74,7 @@ namespace ReflectSix.Source
         private static readonly long[] _rays = new long[Ends];
         private static readonly double[] _iters = new double[Ends], _reads = new double[Ends], _refines = new double[Ends];
         private static readonly float[] _longest = new float[Ends];
-        private static int _probe = -1;     // -1 not read back, -2 no pass, 1 read
+        private static int _probe = -1;     // -1 not read back, -2 cannot be, 1 read
 
         public static void NoCount() { _reflecting = -2; }
         public static void NoProbe() { _probe = -2; }
@@ -199,8 +197,7 @@ namespace ReflectSix.Source
               .Append(", rough reflection denoising ").Append(SsrConfig.DenoiseBlur.Value ? "on" : "off (so the two blur rows add nothing)")
               .Append(", temporal smoothing ").Append(SsrConfig.TemporalSmoothing.Value.ToString("F2"))
               .Append(", off-screen rays through TraceSix ").Append(_vox ? "running" : "not running (so that row adds nothing)")
-              .Append(", ray march ").Append(_marchCan ? MarchName[Mathf.Clamp(_marchSet, 0, 2)]
-                  : "AS IT WAS - this bundle has no other (rebuild 'ssr'): the three march rows below are all the same march")
+              .Append(", ray march ").Append(MarchName[_march])
               .Append(", smoothness cutoff ").Append(SsrConfig.SmoothnessCutoff.Value.ToString("F2"))
               .Append(", ray steps ").Append(stepsSet).Append(", march stride ").Append(SsrConfig.MarchStride.Value.ToString("F1"))
               .Append(" px growing x").Append(SsrConfig.StrideGrowth.Value.ToString("F2")).Append(", max distance ").Append(SsrConfig.MaxDistance.Value.ToString("F0")).Append(" m");
@@ -208,12 +205,12 @@ namespace ReflectSix.Source
                 sb.Append("; the camera moved ").Append((cam.transform.position - startPos).magnitude.ToString("F1")).Append(" m during the run (stand still for a clean one).");
 
             sb.Append("\n  Of the picture's ").Append(_all).Append(" pixels ");
-            if (_reflecting == -2) sb.Append("- not counted: this bundle has no pass for it (rebuild 'ssr').");
+            if (_reflecting == -2) sb.Append("- not counted: this graphics card cannot hand the picture back.");
             else if (_reflecting < 0 || _all <= 0) sb.Append("- not counted: the count never came back.");
             else sb.Append(_reflecting).Append(" reflect (").Append((100.0 * _reflecting / _all).ToString("F1")).Append("%).");
 
             // How the rays go: the numbers the march's cost is made of.
-            if (_probe == -2) sb.Append("\n  How the rays go: not read - this bundle has no pass for it (rebuild 'ssr').");
+            if (_probe == -2) sb.Append("\n  How the rays go: not read - this graphics card cannot hand the picture back.");
             else if (_probe < 0) sb.Append("\n  How the rays go: not read - the reading never came back.");
             else
             {
@@ -235,7 +232,7 @@ namespace ReflectSix.Source
                   .Append(rays > 0 ? (it / rays).ToString("F1") : "?").Append(" turns of the loop, the longest ").Append(longest.ToString("F0"))
                   .Append(" (what its group of pixels waits for), reads the depth ").Append(rays > 0 ? (rd / rays).ToString("F1") : "?")
                   .Append(" times in them and bisects ").Append(rays > 0 ? (rf / rays).ToString("F2") : "?").Append(" crossings")
-                  .Append(_marchSet == 0 || !_marchCan ? " (the march as it was: six or seven more reads each, not in that count, and turns that hop an empty block read nothing)"
+                  .Append(_march == 0 ? " (the march as it was: six or seven more reads each, not in that count, and turns that hop an empty block read nothing)"
                                                          : " (their reads are turns of the loop like any other)")
                   .Append(". That is ").Append((it / 1000.0).ToString("F0")).Append(" thousand turns a frame. By how the ray ends - share of the rays / turns each / the longest / crossings bisected each / share of all the turns:");
                 for (int e = 1; e < Ends; e++)
@@ -279,7 +276,7 @@ namespace ReflectSix.Source
               .Append((median[TraceOnly] - median[Before]).ToString("F2")).Append(", its upsample ").Append((median[TrA] - median[TraceOnly]).ToString("F2"))
               .Append(half ? "." : " (no upsample at full resolution).");
             sb.Append("\n    The march: as it was the stage costs ").Append((median[OldRow] - refAB).ToString("F2")).Append(" ms more than as set (")
-              .Append(_marchCan ? MarchName[Mathf.Clamp(_marchSet, 0, 2)] : "the same march here").Append("), as it was without its skip buffers ")
+              .Append(MarchName[_march]).Append("), as it was without its skip buffers ")
               .Append((median[OldNoSkipRow] - refAB).ToString("F2")).Append(" ms more; fast with every crossing bisected ")
               .Append((median[ExactRow] - refBC).ToString("F2")).Append(" ms more. (Less, where negative.)");
             sb.Append("\n    Half the ray steps (").Append(Mathf.Max(1, stepsSet / 2)).Append(") saves ").Append((refBC - median[HalfSteps]).ToString("F2"))

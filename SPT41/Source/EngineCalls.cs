@@ -14,6 +14,8 @@ namespace ReflectSix.Source
     // own call and nothing else.
     internal static class EngineCalls
     {
+        public static string ModFolder => System.IO.Path.Combine(BepInEx.Paths.PluginPath, "ReflectSix");
+
         public static bool IsStereo(Camera camera) => camera.stereoEnabled;
 
         public static bool IsSame(Object a, Object b) => ReferenceEquals(a, b);
@@ -23,5 +25,12 @@ namespace ReflectSix.Source
         // Every object of a type that is loaded, assets and switched off ones included / that is switched on in a loaded scene
         public static T[] FindLoaded<T>() where T : Object => Resources.FindObjectsOfTypeAll<T>();
         public static T[] FindInScene<T>() where T : Component => Object.FindObjectsOfType<T>();
+
+        public static T Load<T>(AssetBundle bundle, string name) where T : Object
+        {
+            T asset = bundle.LoadAsset<T>(name);
+            if (asset != null) asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;   // what only a shader uses counts as unused: the game would unload it
+            return asset;
+        }
     }
 }

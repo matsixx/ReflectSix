@@ -15,6 +15,8 @@ namespace ReflectSix.Source
     // Engine calls the shared code makes that differ between the SPT versions. SPT41 has the same methods.
     internal static class EngineCalls
     {
+        public static string ModFolder => System.IO.Path.GetDirectoryName(typeof(EngineCalls).Assembly.Location);
+
         // Not Camera.stereoEnabled: the game never calls it, and its interop wrapper reads the engine's 1-byte answer as 4 bytes
         // (true in flatscreen).
         public static bool IsStereo(Camera camera) => camera.stereoActiveEye != Camera.MonoOrStereoscopicEye.Mono;
@@ -34,6 +36,14 @@ namespace ReflectSix.Source
         {
             foreach (T found in FindLoaded<T>())
                 if (found != null && found.gameObject.activeInHierarchy) yield return found;
+        }
+
+        public static T Load<T>(AssetBundle bundle, string name) where T : Object
+        {
+            Object asset = bundle.LoadAsset(name, Il2CppType.Of<T>());
+            if (asset == null) return null;
+            asset.hideFlags |= HideFlags.DontUnloadUnusedAsset;   // Unity does not see references held by a plugin
+            return asset.TryCast<T>();
         }
     }
 }

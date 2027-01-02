@@ -11,6 +11,9 @@ Support my work on Ko-fi: https://ko-fi.com/matsix
 - Smooth reflections on rough surfaces
 - Follows the game's own rules for how strongly things reflect, so leaves and grass stay natural in the rain
 - Water flows down walls when it's raining
+- Better Water: the sea, lakes, rivers and flooded rooms keep Tarkov's colours but mirror like real water
+- Water that moves: swell and breaking waves on the coasts, currents and rapids in rivers, ripples on ponds, made for each map
+- The raid's wind moves the water: still ponds when it is calm, rough water and gusts when it blows
 - Compatible with CloudSix, base game SSR does not reflect my clouds
 - Compatible with SPT-VR
 
@@ -24,6 +27,7 @@ Support my work on Ko-fi: https://ko-fi.com/matsix
    ```
    BepInEx/plugins/ReflectSix/ReflectSix.dll
    BepInEx/plugins/ReflectSix/Assets/reflectsix
+   BepInEx/plugins/ReflectSix/Assets/reflectsixwater
    ```
 2. In Tarkov's graphics settings, turn **SSR on**. ReflectSix stops the game's SSR from rendering, but the setting
    puts the game's materials in the state ReflectSix's reflections expect. With it off, wet surfaces can show
@@ -42,6 +46,11 @@ These are the main ones. The Advanced view has many more.
 | Intensity | 1 | Reflection strength. 1 is physically based. |
 | Smoothness Cutoff | 0.7 | Only surfaces at least this smooth reflect. Lower it for reflections on duller surfaces too; 0 lets every surface with any gloss reflect, as the game's own SSR does. |
 | Reflection Softness | 0 | Extra blur on every reflection. 0 is razor sharp. |
+| Better Water | On | Draws the game's water with ReflectSix's own shader. Off brings back Tarkov's water. |
+| Water Mirror Strength | 0.02 | How much the water mirrors looking straight down. 0.02 is real water, 0.06 to 0.12 gives clearer reflections near you, 0.44 is Tarkov's sea on SPT 5.0. |
+| Water Waves | On | The surface of the water really moves. Only looks: where the water counts as water for the game does not change. Off is a flat surface. |
+| Wave Height | 1 | How high the waves are. 0.5 is calm, 2 is rough. |
+| Waves Follow Wind | On | The raid's wind moves the water: ponds and lakes lie almost still when it is calm and get rough when it blows. Off is always a light breeze. |
 | Rain Streaks On Walls | 0.4 | Strength of the rain running down walls. |
 | Game Gloss Curve | Strength | The game SSR's strength curve: half-glossy surfaces (leaves, wet grass, painted metal) reflect far less, mirror-like ones stay the same. StrengthAndBlur softens those reflections too; Off is the old curve. |
 | Instanced Foliage Reflection | 0.25 | Reflection kept on the grass and plants the game draws with GPU Instancer. 0.25 is the game's own share; 1 is no change. (SPT 4.1 only.) |
@@ -59,6 +68,7 @@ If you need frames back:
 - Keep **Half-Resolution Trace** on (Advanced view, on by default). It's the biggest win for a small quality cost.
 - Lower **Ray Steps**. This also tends to make reflections steadier.
 - Raise **Smoothness Cutoff** so fewer surfaces are traced.
+- Turn **Water Waves** off. It only costs anything while water is in view, apart from a very small fixed part.
 - Keep **Half-Resolution Denoising** at **Everything** (Advanced view, the default). **Off** gives sharper mirror-like reflections and costs more.
 
 ## Compatibility
@@ -92,8 +102,8 @@ into it from your SPT 4.1 install:
 - From `BepInEx/core`: `0Harmony.dll`, `BepInEx.dll`
 - From `BepInEx/plugins/spt`: `spt-reflection.dll`
 
-The reflection shader ships compiled in the `reflectsix` bundle in each release, one for each SPT version. Its source isn't part of this
-repository.
+The shaders ship compiled in the `reflectsix` bundle in each release, one for each SPT version. `reflectsixwater` holds the water data
+of the maps and is the same for both. Their sources aren't part of this repository.
 
 ## Credits
 

@@ -16,6 +16,7 @@ namespace ReflectSix.Source
     // SPT 4.1: called by the game's opaque image effect hook (SsrOpaquePatch), once per eye, and draws there and then.
     internal static partial class SsrRenderer
     {
+        private static readonly int IdMotionVectors = Shader.PropertyToID("_CameraMotionVectorsTexture");
         private static CommandBuffer _vxCb;
 
         private partial class EyeHistory
@@ -36,16 +37,12 @@ namespace ReflectSix.Source
             _thermal.Clear();
         }
 
-        // A scope's picture is a second camera (the game's optic camera), and it gets reflections of its own
-        // ("Reflections In Scopes"): its own history and buffers (View), restarted with every aim (the camera
-        // is switched off in between), and its own roof grid around what it is aimed at (SsrSkyGrid.Scope).
-        // With the setting off it is left entirely to the game - no ReflectSix reflections there, and the game's
-        // own SSR not suppressed there either (SuppressGameSsrPatch).
+        // A scope's picture is a second camera with reflections of its own ("Reflections In Scopes"). With the setting off it is left
+        // to the game, its own reflections included (SuppressGameSsrPatch).
         private static readonly Dictionary<int, bool> _scope = new Dictionary<int, bool>();
         private static readonly Dictionary<int, ThermalVision> _thermal = new Dictionary<int, ThermalVision>();
 
-        // Does this scope's picture get reflections? Not with the setting off, and never a thermal sight: its
-        // picture is heat, drawn by an effect of its own over whatever is under it.
+        // Never a thermal sight: its picture is heat, drawn over whatever is under it.
         public static bool ScopeActive(Camera cam)
         {
             if (cam == null || !SsrConfig.Enabled.Value || !SsrConfig.ScopeRefl.Value) return false;
@@ -86,9 +83,7 @@ namespace ReflectSix.Source
 
         public static void Render(TOD_Scattering scattering, RenderTexture source)
         {
-            if (_mat == null) LoadShader();
-            if (_mat == null) return;                       // bundle missing -> scene stays vanilla
-
+            if (!LoadShader()) return;
             Camera cam = scattering.GetComponent<Camera>();
             if (cam == null) return;
             bool scope = IsScope(cam);
@@ -96,33 +91,19 @@ namespace ReflectSix.Source
 
             cam.depthTextureMode |= DepthTextureMode.Depth; // the tracer walks the depth buffer
 
-            // Per-eye view/projection (mono in flatscreen, each eye in VR). VR eye projections are
-            // off-axis asymmetric, so they MUST come from the stereo getters. The LIVE projection matrix
-            // is the raster's (verified: nothing in EFT rewrites camera state between raster and image
-            // effects), and it carries whatever sub-pixel jitter the raster used — TAA on flatscreen,
-            // VRJitterComponent under VR upscalers — so rays and depth share one lattice automatically.
-            Camera.MonoOrStereoscopicEye eye = (Camera.current != null) ? Camera.current.stereoActiveEye : cam.stereoActiveEye;
-            // LIVE matrices for BOTH modes (2026-07-17). This hook fires mid-eye-render, where the live
-            // camera matrices ARE the raster truth for the eye being drawn — exactly what flatscreen
-            // (which works) reads. The old VR path guessed the eye via Camera.current.stereoActiveEye and
-            // pulled the stereo getters; any staleness/eye-mix there costs centimetre depth error that
-            // only GRAZING rays notice (steep rays cross silhouettes decisively) — the VR-only grazing
-            // failure fingerprint. The eye enum stays for history keying; the debug log prints the
-            // live-vs-getter delta so a mismatch shows up as a number, not a vibe.
-            Matrix4x4 view = cam.worldToCameraMatrix;
-            Matrix4x4 proj = cam.projectionMatrix;
-            Matrix4x4 projNoJit = cam.nonJitteredProjectionMatrix;   // reprojection pair: AVERAGE jitter, don't chase it
-
-            // "Off-Screen Rays Ray-Traced": makes the rays, from the next frame on
+            // makes TraceSix's rays, from the next frame on
             if (!scope && !cam.stereoEnabled && cam.GetComponent<SsrRtRays>() == null) cam.gameObject.AddComponent<SsrRtRays>();
 
-            Passes(cam, scope, eye, view, proj, projNoJit, source);
+            // The game calls in the middle of the eye's rendering: the camera's live matrices are the ones the picture was drawn with, in
+            // VR too, sub-pixel shift included, so rays and depth share one lattice.
+            Camera.MonoOrStereoscopicEye eye = Camera.current != null ? Camera.current.stereoActiveEye : cam.stereoActiveEye;
+            Passes(cam, scope, eye, cam.worldToCameraMatrix, cam.projectionMatrix, cam.nonJitteredProjectionMatrix, source);
         }
 
         // The buffer has to share the picture's pixel lattice (EFT renders through sub-viewports under resolution scaling).
         private static bool MotionVectorsFit(RenderTexture source)
         {
-            Texture mvTex = Shader.GetGlobalTexture("_CameraMotionVectorsTexture");
+            Texture mvTex = Shader.GetGlobalTexture(IdMotionVectors);
             return mvTex != null && mvTex.width == source.width && mvTex.height == source.height;
         }
 
@@ -136,7 +117,7 @@ namespace ReflectSix.Source
             {
                 _vxCb.SetGlobalFloat(IdVxSlice, z);
                 _vxCb.SetRenderTarget(new RenderTargetIdentifier(rt, 0, CubemapFace.Unknown, z));
-                _vxCb.DrawProcedural(Matrix4x4.identity, _mat, PassVxCopy, MeshTopology.Triangles, 3);
+                _vxCb.DrawProcedural(Matrix4x4.identity, _mat, Pass.VxCopy, MeshTopology.Triangles, 3);
             }
             RenderTexture was = RenderTexture.active;
             Graphics.ExecuteCommandBuffer(_vxCb);
@@ -177,7 +158,7 @@ namespace ReflectSix.Source
             _mat.SetVector("_SsrRayY", ry);
         }
 
-        // Max absolute element difference between two matrices (the live-vs-getter probe).
+        // The largest difference of two matrices' elements
         private static float MatDelta(Matrix4x4 a, Matrix4x4 b)
         {
             float d = 0f;
@@ -188,14 +169,11 @@ namespace ReflectSix.Source
         // For the debug log
         private static string PictureDetails(Camera cam, Camera.MonoOrStereoscopicEye eye, Matrix4x4 view, Matrix4x4 proj)
         {
-            // Buffer-registration probe (the flatscreen round-11 lesson, re-run for VR): the trace
-            // assumes source, the camera viewport, and the depth texture share one pixel lattice.
-            // A mismatch here = errors that GROW with ray length (contact reflections fine, distant
-            // objects never found) — check these agree before chasing anything in the shader.
+            // The picture, the camera and the depth have to share one pixel lattice: with a mismatch near things reflect and far
+            // ones are never found.
             RenderTexture dt = Shader.GetGlobalTexture("_CameraDepthTexture") as RenderTexture;
             Camera pc = Camera.current != null ? Camera.current : cam;
-            // Live-vs-stereo-getter deltas: nonzero here = the old getter path was tracing with
-            // matrices that are NOT what rastered this eye (the VR grazing-failure suspect).
+            // the live matrices against the ones Unity gives for the eye
             string mdelta = "";
             if (eye != Camera.MonoOrStereoscopicEye.Mono)
             {
@@ -208,30 +186,28 @@ namespace ReflectSix.Source
                 $"depth={(dt != null ? dt.width + "x" + dt.height : "null")}{mdelta} ";
         }
 
-        public static void LoadShader()
+        public static bool LoadShader()
         {
-            if (_mat != null || _triedLoad) return;
+            if (_mat != null || _triedLoad) return _mat != null;
             _triedLoad = true;
             try
             {
-                // (renamed from SSRSix 2026-10-16: the bundle "ssr" with "ssrMat" became "reflectsix" with "reflectSixMat")
                 string bundlePath = Path.Combine(BepInEx.Paths.PluginPath, "ReflectSix", "Assets", "reflectsix");
                 AssetBundle bundle = File.Exists(bundlePath) ? AssetBundle.LoadFromFile(bundlePath) : null;
                 if (bundle == null)
                 {
-                    Plugin.MyLog.LogError("[ReflectSix] Failed to load AssetBundle at " + bundlePath + " - build the 'reflectsix' bundle in Unity and copy it there.");
-                    return;
+                    Plugin.MyLog.LogError("[ReflectSix] Failed to load AssetBundle at " + bundlePath + ". The game's own reflections stay on.");
+                    return false;
                 }
-                _mat = bundle.LoadAsset<Material>("reflectSixMat");
-                if (_mat == null)
-                    Plugin.MyLog.LogError("[ReflectSix] 'reflectSixMat' material not found in the bundle (an old SSRSix bundle?).");
-                else
-                    Plugin.LogDetail("[ReflectSix] Material loaded.");
+                Take(bundle.LoadAsset<Material>("reflectSixMat"));
+                SsrWater.SetShaders(bundle.LoadAsset<Material>("reflectSixWaterMat")?.shader,
+                    bundle.LoadAsset<Material>("reflectSixWavesMat")?.shader, bundle.LoadAsset<Material>("reflectSixWaveMakeMat")?.shader);
             }
             catch (System.Exception e)
             {
                 Plugin.MyLog.LogError("[ReflectSix] Shader load failed: " + e);
             }
+            return _mat != null;
         }
     }
 }
